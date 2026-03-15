@@ -1,0 +1,266 @@
+---
+title: "Binary"
+description: "A Binary represents a single executable dependency. It tracks where the binary lives, which version is installed, and which package managers can provide it."
+---
+
+A `Binary` is the central type in `abx-pkg`. It models a single executable dependency — like `curl`, `wget`, or `ffmpeg` — with full metadata about its location, version, and how it was installed.
+
+Binaries are [Pydantic](https://docs.pydantic.dev/) models, so they support validation, JSON serialization, and OpenAPI schema generation out of the box.
+
+## Defining a binary
+
+You can define a binary inline or as a reusable class:
+
+<Tabs>
+  <Tab title="Inline">
+    ```python
+    from abx_pkg import Binary, EnvProvider, AptProvider, BrewProvider
+
+    curl = Binary(
+        name='curl',
+        binproviders=[EnvProvider(), AptProvider(), BrewProvider()],
+    )
+    ```
+  </Tab>
+  <Tab title="Subclass">
+    ```python
+    from pydantic import InstanceOf
+    from abx_pkg import Binary, BinProvider, BrewProvider, EnvProvider
+
+    class CurlBinary(Binary):
+        name: str = 'curl'
+        binproviders: list[InstanceOf[BinProvider]] = [BrewProvider(), EnvProvider()]
+
+    curl = CurlBinary().install()
+    assert isinstance(curl, CurlBinary)  # CurlBinary is a unique type for annotations
+    ```
+
+    Subclassing is preferred when you want a reusable, type-checkable handle for the binary across your codebase.
+  </Tab>
+</Tabs>
+
+## Fields
+
+### Configuration fields
+
+<ParamField path="name" type="BinName" required>
+  The binary's name as it appears on the command line (e.g. `'curl'`, `'yt-dlp'`). Must be 1–63 characters, starting with a letter or `@`, and containing only `a-Z0-9-_.@/` and spaces.
+</ParamField>
+
+<ParamField path="description" type="str" default="''">
+  A human-readable description of the binary (e.g. `'YT-DLP Media Downloader'`).
+</ParamField>
+
+<ParamField path="binproviders_supported" type="list[BinProvider]" default="[EnvProvider()]">
+  Ordered list of `BinProvider` instances that can provide this binary. Also accessible as `binproviders` (alias). Providers are tried in order during `load()` and `install()`.
+</ParamField>
+
+<ParamField path="overrides" type="BinaryOverrides" default="{}">
+  Per-provider customization of install args, abspath resolution, and version parsing. See [Overrides](/concepts/overrides) for full details.
+</ParamField>
+
+<ParamField path="min_version" type="SemVer | None" default="None">
+  Minimum acceptable version. If the installed version is lower, `is_valid` returns `False`.
+</ParamField>
+
+### Loaded state fields
+
+These fields are populated after a successful `load()` or `install()` call.
+
+<ParamField path="loaded_binprovider" type="BinProvider | None">
+  The provider that successfully loaded or installed the binary. Also accessible as `binprovider` (alias).
+</ParamField>
+
+<ParamField path="loaded_abspath" type="Path | None">
+  Absolute path to the binary on disk (e.g. `Path('/usr/bin/curl')`). Also accessible as `abspath` (alias).
+</ParamField>
+
+<ParamField path="loaded_version" type="SemVer | None">
+  The installed version as a `SemVer` tuple. Also accessible as `version` (alias).
+</ParamField>
+
+<ParamField path="loaded_sha256" type="str | None">
+  SHA-256 hex digest of the binary file. Also accessible as `sha256` (alias).
+</ParamField>
+
+### Computed fields
+
+<ParamField path="is_valid" type="bool">
+  `True` if the binary has a name, abspath, version, and is executable or a script — and if `min_version` is set, the installed version meets it.
+
+  ```python
+  # from binary.py
+  @computed_field
+  @property
+  def is_valid(self) -> bool:
+      if not (self.name and self.loaded_abspath and self.loaded_version and (self.is_executable or self.is_script)):
+          return False
+      if self.min_version and self.loaded_version < self.min_version:
+          return False
+      return True
+  ```
+</ParamField>
+
+<ParamField path="bin_filename" type="str">
+  The filename portion of the binary's abspath (e.g. `'curl'` from `/usr/bin/curl`).
+</ParamField>
+
+<ParamField path="is_executable" type="bool">
+  `True` if the file at `loaded_abspath` has execute permissions.
+</ParamField>
+
+<ParamField path="is_script" type="bool">
+  `True` if the binary is a script with a recognized extension (`.py`, `.js`, `.sh`).
+</ParamField>
+
+<ParamField path="loaded_abspaths" type="dict[BinProviderName, list[Path]]">
+  All paths where the binary was found, grouped by provider. Accessible as `abspaths` (alias).
+
+  ```python
+  print(ffmpeg.abspaths)
+  # {'apt': [Path('/usr/bin/ffmpeg')], 'brew': [Path('/opt/homebrew/bin/ffmpeg')]}
+  ```
+</ParamField>
+
+<ParamField path="python_name" type="str">
+  The binary name with hyphens and dots replaced by underscores — safe to use as a Python identifier.
+</ParamField>
+
+## Lifecycle methods
+
+All lifecycle methods return a new `Binary` instance (or the same subclass) with updated state. The original instance is not mutated.
+
+### load()
+
+Looks for an existing install of the binary, trying each provider in `binproviders_supported` in order. Returns a loaded `Binary` with `abspath`, `version`, and `sha256` populated.
+
+```python
+curl = Binary(name='curl', binproviders=[EnvProvider(), AptProvider()]).load()
+print(curl.abspath)    # Path('/usr/bin/curl')
+print(curl.version)    # SemVer('7.81.0')
+print(curl.is_valid)   # True
+```
+
+If the binary is already loaded (`is_valid` is `True`), `load()` returns `self` immediately without re-checking.
+
+### install()
+
+Installs the binary using the first provider that succeeds. Returns a loaded `Binary`.
+
+```python
+curl = Binary(name='curl', binproviders=[AptProvider()]).install()
+```
+
+Unlike `load()`, `install()` always attempts installation even if a valid binary is already present.
+
+### load_or_install()
+
+Attempts `load()` first; falls back to `install()` if the binary is not found. This is the most common method to use in practice.
+
+```python
+from abx_pkg import Binary, EnvProvider, PipProvider, AptProvider, BrewProvider
+
+ytdlp = Binary(
+    name='yt-dlp',
+    binproviders=[EnvProvider(), PipProvider(), AptProvider(), BrewProvider()],
+).load_or_install()
+
+print(ytdlp.abspath)     # Path('/opt/homebrew/bin/yt-dlp')
+print(ytdlp.version)     # SemVer('2024.4.9')
+print(ytdlp.is_valid)    # True
+```
+
+### update()
+
+Updates the binary to the latest version using the provider that originally installed it. Returns a fresh loaded `Binary`.
+
+```python
+ytdlp = ytdlp.update()
+assert ytdlp.is_valid
+```
+
+### uninstall()
+
+Removes the binary. Returns a `Binary` with `binprovider`, `abspath`, `version`, and `sha256` cleared.
+
+```python
+ytdlp = ytdlp.uninstall()
+assert ytdlp.abspath is None
+assert ytdlp.version is None
+```
+
+<Note>
+  All lifecycle methods accept an optional `binproviders` argument to restrict which providers are tried:
+
+  ```python
+  # Only use apt — skip brew and env
+  curl = Binary(name='curl', binproviders=[env, apt, brew]).load(binproviders=['apt'])
+  ```
+</Note>
+
+## Executing the binary
+
+Use `exec()` to run the binary directly from Python:
+
+```python
+# from shallowbinary.py — exec() is defined on ShallowBinary, inherited by Binary
+curl = Binary(name='curl').load()
+
+result = curl.exec(cmd=['--version'])
+print(result.stdout)  # curl 7.81.0 (x86_64-apple-darwin23.0) libcurl/7.81.0 ...
+
+result = curl.exec(cmd=['-s', 'https://example.com'])
+print(result.returncode)  # 0
+```
+
+The `exec()` method:
+- Runs the binary at `loaded_abspath` (not looked up from `$PATH` at runtime)
+- Captures stdout and stderr
+- Returns a `subprocess.CompletedProcess`
+- Prints the command to stderr unless `quiet=True`
+
+## Serialization
+
+Because `Binary` is a Pydantic model, it serializes and deserializes cleanly:
+
+```python
+ffmpeg = Binary(name='ffmpeg').load()
+
+print(ffmpeg.model_dump())         # dict with all fields
+print(ffmpeg.model_dump_json())    # JSON string
+print(ffmpeg.model_json_schema())  # OpenAPI-compatible JSON schema
+
+# Reconstruct from dict
+ffmpeg2 = Binary(**ffmpeg.model_dump())
+```
+
+## Full example
+
+```python
+from abx_pkg import Binary, BinProviderName, BinName, ProviderLookupDict
+from abx_pkg import EnvProvider, PipProvider, AptProvider
+
+class YtdlpBinary(Binary):
+    name: BinName = 'ytdlp'
+    description: str = 'YT-DLP (Replacement for YouTube-DL) Media Downloader'
+
+    binproviders_supported: list = [EnvProvider(), PipProvider(), AptProvider()]
+
+    overrides: dict[BinProviderName, ProviderLookupDict] = {
+        'pip': {'install_args': ['yt-dlp[default,curl-cffi]']},
+        'apt': {'install_args': lambda: ['yt-dlp', 'ffmpeg']},
+    }
+
+ytdlp = YtdlpBinary().load_or_install()
+print(ytdlp.binprovider)   # PipProvider() or AptProvider() etc.
+print(ytdlp.abspath)       # Path('/usr/local/bin/yt-dlp')
+print(ytdlp.version)       # SemVer('2024.4.9')
+print(ytdlp.sha256)        # 46c3518c...
+print(ytdlp.is_valid)      # True
+
+ytdlp.exec(cmd=['--version'])
+```
+
+<Tip>
+  See [Overrides](/concepts/overrides) to learn how to customize install args, abspath resolution, and version parsing per provider.
+</Tip>

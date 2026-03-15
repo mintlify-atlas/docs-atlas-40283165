@@ -1,0 +1,126 @@
+---
+title: "GoGetProvider"
+description: "Install Go binaries using go install with configurable GOPATH and GOBIN."
+---
+
+`GoGetProvider` wraps `go install` (the modern replacement for `go get`) to build and install Go-based binaries. It sets `GOPATH` and `GOBIN` environment variables for every subprocess invocation.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | Limited |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'go_get'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'go'">
+  The Go toolchain binary. Must be present in `$PATH`.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="DEFAULT_ENV_PATH">
+  Initialised from the process `$PATH`. On startup the resolved `gobin` directory is appended if not already present.
+</ParamField>
+
+<ParamField path="gopath" type="Path" default="$GOPATH or ~/go">
+  The Go workspace directory. Resolved from the `GOPATH` environment variable, falling back to `~/go`.
+</ParamField>
+
+<ParamField path="gobin" type="Optional[Path]" default="{gopath}/bin">
+  Directory where compiled binaries are placed. When `None`, defaults to `{gopath}/bin`. Set this to restrict installs to a specific directory.
+</ParamField>
+
+<ParamField path="go_install_args" type="List[str]" default="[]">
+  Extra flags appended to every `go install` invocation.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import GoGetProvider
+
+go = GoGetProvider()
+
+# Install a Go binary — @latest suffix is added automatically
+shfmt = go.load_or_install('shfmt')
+print(shfmt.abspath)   # Path('/home/user/go/bin/shfmt')
+print(shfmt.version)
+
+# Update (re-runs go install with @latest)
+go.update('shfmt')
+
+# Uninstall (deletes the binary file from gobin)
+go.uninstall('shfmt')
+```
+
+## Install args default
+
+`GoGetProvider` overrides `default_install_args_handler` to append `@latest` to the package path:
+
+```python
+def default_install_args_handler(self, bin_name: BinName, **context) -> InstallArgs:
+    return [f"{bin_name}@latest"]
+```
+
+So `go.install('shfmt')` runs `go install shfmt@latest`. Supply a custom `install_args` override to pin a version:
+
+```python
+go = GoGetProvider(
+    overrides={
+        'shfmt': {'install_args': ['mvdan.cc/sh/v3/cmd/shfmt@v3.8.0']},
+    }
+)
+```
+
+## Install behaviour
+
+The install command issued is:
+
+```bash
+GOPATH=<gopath> GOBIN=<gobin> go install <install_args>
+```
+
+Updates re-run the same install command (Go's module system handles upgrades). Uninstalls delete the binary file from `gobin` directly — no `go uninstall` command exists.
+
+## Version detection
+
+`GoGetProvider` reads the module version embedded in the compiled binary using:
+
+```bash
+go version -m <abspath>
+```
+
+It parses the `mod\t` line from the output:
+
+```
+mod	github.com/nicholasgasior/gsfmt	v3.8.0
+```
+
+If that fails, it falls back to running `<binary> --version`.
+
+## Overrides pattern
+
+```python
+from abx_pkg import GoGetProvider
+
+go = GoGetProvider(
+    overrides={
+        'shfmt': {
+            # fully qualified module path with pinned version
+            'install_args': ['mvdan.cc/sh/v3/cmd/shfmt@v3.8.0'],
+        },
+    }
+)
+
+shfmt = go.load_or_install('shfmt')
+print(shfmt.abspath)
+```
+
+<Note>
+  Many Go tools use a module path different from the binary name (e.g. `mvdan.cc/sh/v3/cmd/shfmt` installs a binary named `shfmt`). Use `install_args` overrides to provide the correct module path.
+</Note>

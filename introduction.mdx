@@ -1,0 +1,105 @@
+---
+title: "abx-pkg"
+description: "Modern strongly-typed Python library for managing system dependencies with package managers like apt, brew, pip, npm, and more."
+---
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get a binary installed and running in under 5 minutes
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Install abx-pkg in your Python project
+  </Card>
+  <Card title="Core Concepts" icon="book" href="/concepts/binary">
+    Learn about Binary, BinProvider, and SemVer
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/binary">
+    Full type signatures and method documentation
+  </Card>
+</CardGroup>
+
+## What is abx-pkg?
+
+`abx-pkg` is an **ORM for your package managers** — it gives you a unified, strongly-typed Python interface to install, detect, and manage binary dependencies at runtime across `apt`, `brew`, `pip`, `npm`, `cargo`, `gem`, `go get`, `nix`, `docker`, and more.
+
+It's designed for situations where `requirements.txt` isn't enough: when you need to detect or install system-level dependencies at runtime, across different operating systems and environments.
+
+```python
+from abx_pkg import Binary, NpmProvider
+
+# Find an existing binary in $PATH
+curl = Binary('curl').load()
+print(curl.abspath, curl.version)
+# Path('/usr/bin/curl') SemVer('7.81.0')
+
+# Install a package using npm
+NpmProvider().install('puppeteer')
+```
+
+## Why abx-pkg?
+
+<CardGroup cols={2}>
+  <Card title="10+ Package Managers" icon="box">
+    Unified API across apt, brew, pip, npm, cargo, gem, go get, nix, docker, and env
+  </Card>
+  <Card title="Strongly Typed" icon="shield-check">
+    Built with Pydantic v2 — full static typing, validation, and JSON schema generation
+  </Card>
+  <Card title="Runtime Detection" icon="magnifying-glass">
+    Find existing installs before attempting to install — avoids redundant work
+  </Card>
+  <Card title="Customizable Overrides" icon="sliders">
+    Per-binary, per-provider overrides for install args, abspath resolution, and version parsing
+  </Card>
+  <Card title="Django Integration" icon="database">
+    Store Binary and BinProvider objects in Django model fields with django-pydantic-field
+  </Card>
+  <Card title="Extensible" icon="puzzle-piece">
+    Subclass BinProvider to implement your own package manager in ~50 lines
+  </Card>
+</CardGroup>
+
+## Supported Package Managers
+
+| Provider | Platform | Class |
+|---|---|---|
+| `env` | Linux / macOS / Windows | `EnvProvider` |
+| `apt` | Ubuntu / Debian | `AptProvider` |
+| `brew` | macOS / Linux | `BrewProvider` |
+| `pip` | Linux / macOS / Windows | `PipProvider` |
+| `npm` | Linux / macOS / Windows | `NpmProvider` |
+| `cargo` | Linux / macOS | `CargoProvider` |
+| `gem` | Linux / macOS | `GemProvider` |
+| `go get` | Linux / macOS | `GoGetProvider` |
+| `nix` | Linux / macOS | `NixProvider` |
+| `docker` | Linux / macOS | `DockerProvider` |
+
+## Quick Example
+
+```python
+from abx_pkg import *
+
+apt, brew, pip, npm, env = (
+    AptProvider(),
+    BrewProvider(),
+    PipProvider(),
+    NpmProvider(),
+    EnvProvider(),
+)
+
+dependencies = [
+    Binary(name='curl',       binproviders=[env, apt, brew]),
+    Binary(name='wget',       binproviders=[env, apt, brew]),
+    Binary(name='yt-dlp',     binproviders=[env, pip, apt, brew]),
+    Binary(name='playwright', binproviders=[env, pip, npm]),
+]
+
+for binary in dependencies:
+    binary = binary.load_or_install()
+    print(binary.abspath, binary.version, binary.binprovider, binary.is_valid)
+    # Path('/usr/bin/curl') SemVer('7.81.0') AptProvider() True
+```
+
+<Note>
+  `abx-pkg` was previously called `pydantic-pkgr` — it was renamed on 2024-11-12. If you're migrating from the old package name, see the [installation guide](/installation).
+</Note>

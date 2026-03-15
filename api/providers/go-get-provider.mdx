@@ -1,0 +1,83 @@
+---
+title: "GoGetProvider"
+description: "A BinProvider that installs Go binaries via go install."
+---
+
+## Class Signature
+
+```python
+class GoGetProvider(BinProvider):
+```
+
+Defined in `abx_pkg/binprovider_go_get.py`. Uses `go install` to download, build, and install Go module binaries. By default installs into `~/go/bin` (or `$GOPATH/bin`).
+
+<Note>
+By default, `default_install_args_handler` appends `@latest` to the package name (e.g. `github.com/caddyserver/caddy/v2/cmd/caddy@latest`). Override `install_args` in a `Binary` definition to pin to a specific version.
+</Note>
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" default="'go_get'">
+  Provider identifier string. Always `'go_get'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'go'">
+  The Go toolchain executable.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr" default="DEFAULT_ENV_PATH">
+  Starts from the current environment `$PATH`. The resolved `GOBIN` directory is appended (or set exclusively when `gobin` is provided).
+</ParamField>
+
+<ParamField path="gobin" type="Optional[Path]" default="None">
+  Explicit `GOBIN` directory override. Defaults to `<gopath>/bin`.
+</ParamField>
+
+<ParamField path="gopath" type="Path" default="Path(os.environ.get('GOPATH', '~/go')).expanduser()">
+  The Go workspace root (`GOPATH`). Downloaded source modules are stored here.
+</ParamField>
+
+<ParamField path="go_install_args" type="List[str]" default="[]">
+  Extra arguments passed to `go install`.
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]" default="None">
+  Effective user ID. Auto-detected from the owner of `gobin` or `gopath`.
+</ParamField>
+
+## Overridden Methods
+
+| Method | Description |
+|--------|-------------|
+| `default_install_args_handler` | Returns `[f"{bin_name}@latest"]` — appends `@latest` automatically. |
+| `default_install_handler` | Runs `go install <go_install_args> <packages>` with `GOPATH` and `GOBIN` set. |
+| `default_update_handler` | Delegates to `default_install_handler` (re-installs at `@latest`). |
+| `default_uninstall_handler` | Removes the binary file from `GOBIN` directly via `Path.unlink()`. |
+| `default_version_handler` | Runs `go version -m <abspath>` and extracts the module version from `mod\t...` lines. Falls back to `--version` flag. |
+
+## Computed Fields
+
+- **`is_valid`** — Returns `False` if `gobin` is set but does not exist or is not readable, or if `go` is not found.
+
+## Usage Example
+
+```python
+from pathlib import Path
+from abx_pkg import GoGetProvider
+
+# Install into ~/go/bin
+go_get = GoGetProvider()
+result = go_get.load_or_install('github.com/caddyserver/caddy/v2/cmd/caddy')
+print(result.abspath)   # e.g. /home/user/go/bin/caddy
+print(result.version)   # e.g. SemVer(2, 8, 4)
+
+# Custom GOPATH
+go_custom = GoGetProvider(gopath=Path('/opt/myapp/go'))
+result = go_custom.load_or_install('golang.org/x/tools/gopls')
+print(result.abspath)   # e.g. /opt/myapp/go/bin/gopls
+```
+
+## See Also
+
+- [GoGetProvider concept guide](/providers/go-get)
+- [BinProvider base class](/api/binprovider)

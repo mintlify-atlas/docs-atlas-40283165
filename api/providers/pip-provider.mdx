@@ -1,0 +1,92 @@
+---
+title: "PipProvider"
+description: "A BinProvider that installs Python packages via pip, with optional virtualenv isolation."
+---
+
+## Class Signature
+
+```python
+class PipProvider(BinProvider):
+```
+
+Defined in `abx_pkg/binprovider_pip.py`. Installs Python packages using `pip` (or `pipx`). Supports isolated virtualenvs via `pip_venv`, or operates against the global/user Python installation.
+
+<Note>
+When `pip_venv` is set, `PipProvider` will create the virtualenv on first use (inside `setup()`), and all operations are scoped to that venv. When `pip_venv` is `None`, the provider searches all known system Python `bin` directories for installed scripts.
+</Note>
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" default="'pip'">
+  Provider identifier string. Always `'pip'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'pip'">
+  The pip executable. Set to `'pipx'` to use pipx instead.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr" default="''">
+  Initially empty. Populated at validation time from the active `pip_venv`, a pipx environment, or all auto-detected global Python `bin` directories.
+</ParamField>
+
+<ParamField path="pip_venv" type="Optional[Path]" default="None">
+  Path to a virtualenv directory. When set, all pip operations are scoped to this venv. When `None`, the global/user site-packages are used.
+</ParamField>
+
+<ParamField path="cache_dir" type="Path" default="user_cache_path('pip', 'abx-pkg') or /tmp/pip-cache">
+  Directory pip uses for its download cache. Passed as `--cache-dir`.
+</ParamField>
+
+<ParamField path="cache_arg" type="str" default="'--cache-dir=<cache_dir>'">
+  The `--cache-dir` argument string passed to pip. Falls back to `'--no-cache-dir'` if the cache directory is not writable.
+</ParamField>
+
+<ParamField path="pip_install_args" type="List[str]" default="['--no-input', '--disable-pip-version-check', '--quiet']">
+  Extra arguments appended to every `pip install` call.
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]" default="None">
+  Effective user ID. Auto-detected from the owner of `pip_venv` when set.
+</ParamField>
+
+## Overridden Methods
+
+| Method | Description |
+|--------|-------------|
+| `default_install_handler` | Runs `pip install --no-input --cache-dir=<cache_dir> <pip_install_args> <packages>`. Creates venv first if `pip_venv` is set. |
+| `default_update_handler` | Same as install with `--upgrade` appended. |
+| `default_uninstall_handler` | Runs `pip uninstall --yes <packages>`. |
+| `default_abspath_handler` | Searches `PATH` first; falls back to `pip show <package>` to resolve the `Location` field and derive the script directory. |
+| `default_version_handler` | Tries `<bin> --version` first; falls back to `pip show <package>` to read the `Version` field. |
+
+## Computed Fields
+
+- **`is_valid`** — Returns `False` if `pip_venv` is set but the venv Python binary does not exist yet, or if `INSTALLER_BIN_ABSPATH` cannot be found.
+- **`INSTALLER_BIN_ABSPATH`** — Resolves to `<pip_venv>/bin/pip` when a venv is configured, otherwise resolves via `DEFAULT_ENV_PATH`.
+
+## Usage Example
+
+```python
+from pathlib import Path
+from abx_pkg import PipProvider
+
+# Global pip (user site-packages)
+pip = PipProvider()
+result = pip.load_or_install('yt-dlp')
+print(result.abspath)   # e.g. /usr/local/bin/yt-dlp
+
+# Isolated virtualenv
+pip_venv = PipProvider(pip_venv=Path('/opt/myapp/venv'))
+# venv is created automatically on first install
+result = pip_venv.load_or_install('yt-dlp')
+print(result.abspath)   # e.g. /opt/myapp/venv/bin/yt-dlp
+```
+
+<Tip>
+Combine `pip_venv` with a project-specific path to keep dependencies isolated from the system Python. The venv is created automatically with `pip` and `setuptools` upgraded.
+</Tip>
+
+## See Also
+
+- [PipProvider concept guide](/providers/pip)
+- [BinProvider base class](/api/binprovider)

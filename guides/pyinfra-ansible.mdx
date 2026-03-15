@@ -1,0 +1,246 @@
+---
+title: "Using with pyinfra and Ansible"
+description: "Delegate package installation to pyinfra or Ansible while keeping the unified Binary interface."
+---
+
+`abx-pkg` ships optional `PyinfraProvider` and `AnsibleProvider` classes that use [pyinfra](https://github.com/pyinfra-dev/pyinfra) and [Ansible](https://github.com/ansible/ansible) as the driver layer for package installation. This lets you reuse your existing infrastructure tooling while still getting the typed, validated `Binary` handle that `abx-pkg` provides.
+
+## When to Use These Providers
+
+Use `PyinfraProvider` or `AnsibleProvider` when:
+
+- Your project already uses pyinfra or Ansible for provisioning and you want consistent tooling
+- You need Ansible's module ecosystem (e.g. `community.general.homebrew`, `ansible.builtin.apt`, `ansible.builtin.yum`) for complex installation tasks
+- You want idempotent, declarative installs that Ansible handles natively
+- You need pyinfra's operation-based approach for batching multiple installs
+
+For most simple cases the built-in providers (`AptProvider`, `BrewProvider`, `PipProvider`, etc.) are sufficient and have no extra dependencies.
+
+## Installation
+
+<CodeGroup>
+```bash pyinfra
+pip install "abx-pkg[pyinfra]"
+```
+
+```bash ansible
+pip install "abx-pkg[ansible]"
+```
+
+```bash both
+pip install "abx-pkg[pyinfra,ansible]"
+```
+</CodeGroup>
+
+## PyinfraProvider
+
+`PyinfraProvider` wraps pyinfra's operation API to install packages on the local host. It auto-detects whether to use `operations.brew.packages` (macOS) or `operations.server.packages` (Linux).
+
+### Source
+
+From `abx_pkg/binprovider_pyinfra.py`:
+
+```python
+class PyinfraProvider(BinProvider):
+    name: BinProviderName = "pyinfra"
+    INSTALLER_BIN: BinName = "pyinfra"
+    PATH: PATHStr = os.environ.get("PATH", DEFAULT_PATH)
+
+    pyinfra_installer_module: str = 'auto'   # e.g. operations.apt.packages, operations.server.packages
+    pyinfra_installer_kwargs: Dict[str, Any] = {}
+```
+
+The `pyinfra_installer_module` field accepts any dotted pyinfra operations path. The default `'auto'` selects:
+- `operations.brew.packages` on macOS
+- `operations.server.packages` on Linux
+
+### Basic Usage
+
+```python
+from abx_pkg import Binary
+from abx_pkg.binprovider_pyinfra import PyinfraProvider
+
+pyinfra = PyinfraProvider()
+
+# install directly via the provider
+pyinfra.install('ffmpeg')
+
+# or use as a fallback in a Binary's provider list
+ffmpeg = Binary(
+    name='ffmpeg',
+    binproviders=[pyinfra],
+)
+ffmpeg = ffmpeg.load_or_install()
+print(ffmpeg.binprovider)   # PyinfraProvider()
+print(ffmpeg.version)       # SemVer(...)
+```
+
+### Custom Installer Module
+
+```python
+from abx_pkg.binprovider_pyinfra import PyinfraProvider
+
+# force apt regardless of OS
+apt_via_pyinfra = PyinfraProvider(
+    pyinfra_installer_module='operations.apt.packages',
+    pyinfra_installer_kwargs={'_sudo': True},
+)
+apt_via_pyinfra.install('wget')
+```
+
+### How It Works Internally
+
+Under the hood, `PyinfraProvider` calls `pyinfra_package_install()`, which:
+
+1. Creates an in-process pyinfra `State` and `Inventory` targeting `@local`
+2. Adds an operation using the specified installer module
+3. Calls `run_ops(state)` to execute immediately
+4. Raises `PermissionError` if the install fails due to missing sudo, or a generic `Exception` for other failures
+
+```python
+# from binprovider_pyinfra.py
+def pyinfra_package_install(
+    pkg_names: InstallArgs,
+    installer_module: str = "auto",
+    installer_extra_kwargs: Optional[Dict[str, Any]] = None,
+) -> str:
+    ...
+    result = add_op(
+        state,
+        installer_module_op,
+        name=f"Install system packages: {pkg_names}",
+        packages=pkg_names,
+        _sudo_user=_sudo_user,
+        **(installer_extra_kwargs or {}),
+    )
+    run_ops(state)
+    ...
+```
+
+## AnsibleProvider
+
+`AnsibleProvider` generates a minimal Ansible playbook at runtime and executes it via `ansible-runner` against `localhost`. It auto-detects `community.general.homebrew` on macOS and `ansible.builtin.package` on Linux.
+
+### Source
+
+From `abx_pkg/binprovider_ansible.py`:
+
+```python
+class AnsibleProvider(BinProvider):
+    name: BinProviderName = "ansible"
+    INSTALLER_BIN: BinName = "ansible"
+    PATH: PATHStr = os.environ.get("PATH", DEFAULT_PATH)
+
+    ansible_installer_module: str = 'auto'  # e.g. community.general.homebrew, ansible.builtin.apt
+    ansible_playbook_template: str = ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
+```
+
+The generated playbook template looks like this:
+
+```yaml
+---
+- name: Install system packages
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Install system packages
+      {installer_module}:
+        name: "{item}"
+        state: {state}
+      loop: {pkg_names}
+```
+
+### Basic Usage
+
+```python
+from abx_pkg import Binary
+from abx_pkg.binprovider_ansible import AnsibleProvider
+
+ansible = AnsibleProvider()
+
+# install directly via the provider
+ansible.install('ffmpeg')
+
+# or use as a fallback in a Binary's provider list
+ffmpeg = Binary(
+    name='ffmpeg',
+    binproviders=[ansible],
+)
+ffmpeg = ffmpeg.load_or_install()
+print(ffmpeg.binprovider)   # AnsibleProvider()
+print(ffmpeg.version)       # SemVer(...)
+```
+
+### Custom Ansible Module
+
+```python
+from abx_pkg.binprovider_ansible import AnsibleProvider
+
+# use the apt module explicitly
+apt_via_ansible = AnsibleProvider(
+    ansible_installer_module='ansible.builtin.apt',
+)
+apt_via_ansible.install('wget')
+
+# use homebrew on macOS
+brew_via_ansible = AnsibleProvider(
+    ansible_installer_module='community.general.homebrew',
+)
+brew_via_ansible.install('wget')
+```
+
+### How It Works Internally
+
+`AnsibleProvider` calls `ansible_package_install()`, which:
+
+1. Renders the playbook template with the chosen module, state (`present`/`latest`/`absent`), and package list
+2. Writes the playbook to a temporary directory
+3. Runs it via `ansible_runner.Runner` targeting `localhost`
+4. Cleans up the temp directory and raises on failure
+
+```python
+# from binprovider_ansible.py
+def ansible_package_install(
+    pkg_names: str | InstallArgs,
+    playbook_template=ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE,
+    installer_module='auto',
+    state='present',
+    quiet=True,
+    module_extra_kwargs: Optional[dict[str, Any]] = None,
+) -> str:
+    ...
+    rc = RunnerConfig(
+        private_data_dir=temp_dir,
+        playbook=str(playbook_path),
+        rotate_artifacts=50000,
+        host_pattern="localhost",
+        quiet=quiet,
+    )
+    rc.prepare()
+    r = Runner(config=rc)
+    r.run()
+    ...
+```
+
+## Running from the Command Line
+
+Both provider modules can be invoked directly for quick testing:
+
+```bash
+# pyinfra provider
+python -m abx_pkg.binprovider_pyinfra install ffmpeg
+
+# ansible provider
+python -m abx_pkg.binprovider_ansible install ffmpeg
+```
+
+## Comparison: Built-in vs. pyinfra vs. Ansible
+
+| | Built-in (`AptProvider`, etc.) | `PyinfraProvider` | `AnsibleProvider` |
+|---|---|---|---|
+| Extra dependencies | None | `pyinfra` | `ansible`, `ansible-runner` |
+| macOS support | `BrewProvider` | Auto-detects brew | `community.general.homebrew` |
+| Linux support | `AptProvider`, etc. | `operations.server.packages` | `ansible.builtin.package` |
+| Custom modules | No | pyinfra operations | Any Ansible module |
+| Idempotency | Partial | Yes (pyinfra) | Yes (Ansible) |
+| Best for | Simple, zero-dep deploys | pyinfra-based projects | Ansible-based projects |

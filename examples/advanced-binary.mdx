@@ -1,0 +1,159 @@
+---
+title: "Advanced Binary Configuration"
+description: "Custom binary classes with provider overrides and complex configurations"
+---
+
+## Defining a Binary subclass
+
+Subclassing `Binary` creates a reusable, named type you can use in annotations, type checks, and dependency injection. The class holds both the provider list and any per-provider customizations.
+
+## Per-provider install\_args overrides: YtdlpBinary
+
+The `overrides` dict maps a provider name to a `ProviderLookupDict`. The `install_args` key accepts three forms:
+
+- A **literal list** — used directly as the package argument list
+- A **pure callable** — called at install time, must return a list
+- A **string method reference** (`'self.method_name'`) — resolved on the `BinProvider` instance at call time
+
+```python
+import json
+import platform
+from pathlib import Path
+from abx_pkg import (
+    Binary, BinProvider, BinProviderName, BinName,
+    ProviderLookupDict, EnvProvider, PipProvider, AptProvider, BrewProvider,
+)
+
+
+class CustomBrewProvider(BrewProvider):
+    name: str = 'custom_brew'
+
+    def get_macos_packages(self, bin_name: str, **context) -> list[str]:
+        extra_packages_lookup_table = json.load(Path('macos_packages.json'))
+        return extra_packages_lookup_table.get(platform.machine(), [bin_name])
+
+
+class YtdlpBinary(Binary):
+    name: BinName = 'ytdlp'
+    description: str = 'YT-DLP (Replacement for YouTube-DL) Media Downloader'
+
+    binproviders_supported: list[BinProvider] = [
+        EnvProvider(),
+        PipProvider(),
+        AptProvider(),
+        CustomBrewProvider(),
+    ]
+
+    overrides: dict[BinProviderName, ProviderLookupDict] = {
+        # Literal list — passed directly to pip install
+        'pip': {'install_args': ['yt-dlp[default,curl-cffi]']},
+        # Pure callable — evaluated at install time
+        'apt': {'install_args': lambda: ['yt-dlp', 'ffmpeg']},
+        # String method reference — resolved on the BinProvider instance
+        'brew': {'install_args': 'self.get_macos_packages'},
+    }
+
+
+ytdlp = YtdlpBinary().load_or_install()
+
+print(ytdlp.binprovider)   # BrewProvider(...)
+print(ytdlp.abspath)       # Path('/opt/homebrew/bin/yt-dlp')
+print(ytdlp.abspaths)      # [Path('/opt/homebrew/bin/yt-dlp'), Path('/usr/local/bin/yt-dlp')]
+print(ytdlp.version)       # SemVer('2024.4.9')
+print(ytdlp.sha256)        # 46c3518cfa788090c42e379971485f56d007a6ce366dafb0556134ca724d6a36
+print(ytdlp.is_valid)      # True
+```
+
+Lifecycle methods preserve the `Binary` subtype and refresh metadata accordingly:
+
+```python
+ytdlp = ytdlp.update()
+assert ytdlp.is_valid
+
+ytdlp = ytdlp.uninstall()
+assert ytdlp.abspath is None and ytdlp.version is None
+```
+
+## Platform-conditional overrides: DockerBinary
+
+Overrides can use runtime logic — lambda expressions, `os.which`, or `platform.machine()` — to select different behaviour depending on the host environment.
+
+```python
+import os
+import platform
+from abx_pkg import (
+    Binary, BinProvider, BinProviderName, BinName,
+    ProviderLookupDict, EnvProvider, AptProvider,
+)
+
+
+class DockerBinary(Binary):
+    name: BinName = 'docker'
+
+    binproviders_supported: list[BinProvider] = [EnvProvider(), AptProvider()]
+
+    overrides: dict[BinProviderName, ProviderLookupDict] = {
+        'env': {
+            # Prefer podman if installed, fall back to docker or docker-ce
+            'abspath': lambda: os.which('podman') or os.which('docker') or os.which('docker-ce'),
+        },
+        'apt': {
+            # Select the package name based on the host CPU architecture
+            'install_args': {
+                'amd64':  ['docker'],
+                'armv7l': ['docker-ce'],
+                'arm64':  ['docker-ce'],
+            }.get(platform.machine(), 'docker'),
+        },
+    }
+
+
+docker = DockerBinary().load_or_install()
+
+print(docker.binprovider)   # EnvProvider()
+print(docker.abspath)       # Path('/usr/local/bin/podman')
+print(docker.abspaths)      # [Path('/usr/local/bin/podman'), Path('/opt/homebrew/bin/podman')]
+print(docker.version)       # SemVer('6.0.2')
+print(docker.is_valid)      # True
+```
+
+## Runtime kwargs override
+
+You can pass keyword arguments directly to the `Binary` constructor to pin specific field values at runtime. This is useful for testing or when the binary lives at a non-standard path.
+
+```python
+# Force the abspath to a specific location at runtime
+custom_docker = DockerBinary(abspath='~/custom/bin/podman').load()
+
+print(custom_docker.name)         # 'docker'
+print(custom_docker.binprovider)  # EnvProvider()
+print(custom_docker.abspath)      # Path('/Users/example/custom/bin/podman')
+print(custom_docker.version)      # SemVer('5.0.2')
+print(custom_docker.is_valid)     # True
+```
+
+## Type checking with Binary subclasses
+
+Because `YtdlpBinary` and `DockerBinary` are distinct Python types, they can be used in type annotations and `isinstance` checks across your codebase:
+
+```python
+from pydantic import InstanceOf
+from abx_pkg import Binary, BinProvider, BrewProvider, EnvProvider
+
+class CurlBinary(Binary):
+    name: str = 'curl'
+    binproviders: list[InstanceOf[BinProvider]] = [BrewProvider(), EnvProvider()]
+
+curl = CurlBinary().install()
+assert isinstance(curl, CurlBinary)   # CurlBinary is a unique type for annotations
+
+print(curl.abspath)      # Path('/opt/homebrew/bin/curl')
+print(curl.version)      # SemVer('8.4.0')
+print(curl.binprovider)  # BrewProvider()
+print(curl.is_valid)     # True
+curl.exec(cmd=['--version'])  # curl 8.4.0 (x86_64-apple-darwin23.0) libcurl/8.4.0 ...
+```
+
+<Note>
+The `BinName`, `BinProviderName`, and `ProviderLookupDict` types are exported from `abx_pkg` and are the recommended annotations for override dicts in subclasses.
+</Note>

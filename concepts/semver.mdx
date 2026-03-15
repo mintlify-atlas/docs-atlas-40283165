@@ -1,0 +1,169 @@
+---
+title: "SemVer"
+description: "SemVer is a named tuple that parses and represents semantic version strings. It understands the messy output of real-world version commands."
+---
+
+`SemVer` is the version type used throughout `abx-pkg`. It extends Python's `NamedTuple` with a smart parser that handles the noisy output of real-world `--version` commands — strings like `'Google Chrome 124.0.6367.208'` or `'GNU Wget 1.24.5 built on darwin23.2.0.'`.
+
+## Structure
+
+```python
+# from abx_pkg/semver.py
+SemVerTuple = namedtuple('SemVerTuple', ('major', 'minor', 'patch'), defaults=(0, 0, 0))
+
+class SemVer(SemVerTuple):
+    major: int
+    minor: int = 0
+    patch: int = 0
+```
+
+`SemVer` is a `(major, minor, patch)` named tuple. All standard tuple operations and comparisons work as expected.
+
+## Creating a SemVer
+
+You can construct a `SemVer` from integers, a dotted string, or a list/tuple:
+
+```python
+from abx_pkg import SemVer
+
+# From integers
+v = SemVer(1, 9, 0)
+print(v)        # '1.9.0'
+print(v.major)  # 1
+print(v.minor)  # 9
+print(v.patch)  # 0
+
+# From a dotted string
+v = SemVer('7.81.0')
+print(v)  # '7.81.0'
+
+# From a list or tuple
+v = SemVer([2024, 4, 9])
+print(v)  # '2024.4.9'
+```
+
+## Parsing raw version output
+
+Use `SemVer.parse()` to extract a version from arbitrary text. It scans the first line for a column that looks like a version number:
+
+```python
+# from abx_pkg/semver.py — SemVer.parse() docstring examples
+SemVer.parse('Google Chrome 124.0.6367.208')            # SemVer(124, 0, 6367)
+SemVer.parse('GNU Wget 1.24.5 built on darwin23.2.0.')  # SemVer(1, 24, 5)
+SemVer.parse('curl 8.4.0 (x86_64-apple-darwin23.0)')   # SemVer(8, 4, 0)
+SemVer.parse('2024.04.09')                              # SemVer(2024, 4, 9)
+SemVer.parse('1.9+beta')                                # SemVer(1, 9, 0)
+```
+
+`parse()` returns `None` when no version-like string can be found — it never raises an exception.
+
+```python
+SemVer.parse('')         # None
+SemVer.parse('unknown')  # None
+```
+
+<Note>
+  `SemVer.parse()` reads only the **first line** of its input and the **first 5 space-separated columns** of that line. This keeps it fast and avoids picking up irrelevant version numbers from multi-line output.
+</Note>
+
+## Comparisons
+
+Because `SemVer` is a named tuple, all standard comparison operators work:
+
+```python
+from abx_pkg import SemVer
+
+a = SemVer(1, 9, 0)
+b = SemVer(2, 0, 0)
+
+print(a < b)   # True
+print(a == b)  # False
+print(b > a)   # True
+
+# Works with min_version checks on Binary
+from abx_pkg import Binary, EnvProvider
+
+curl = Binary(
+    name='curl',
+    binproviders=[EnvProvider()],
+    min_version=SemVer(7, 0, 0),
+).load()
+
+print(curl.is_valid)  # False if curl < 7.0.0
+```
+
+## String conversion
+
+```python
+# from abx_pkg/semver.py
+def __str__(self):
+    return '.'.join(str(chunk) for chunk in self)
+
+str(SemVer(1, 9, 0))       # '1.9.0'
+str(SemVer(2024, 4, 9))    # '2024.4.9'
+str(SemVer(124, 0, 6367))  # '124.0.6367'
+```
+
+## bin_version() helper
+
+`bin_version()` runs a binary with `--version` and returns the parsed `SemVer`:
+
+```python
+# from abx_pkg/semver.py
+def bin_version(bin_path: HostBinPath, args=("--version",)) -> SemVer | None:
+    return SemVer(
+        subprocess.run(
+            [str(bin_path), *args],
+            stdout=subprocess.PIPE, text=True,
+        ).stdout.strip()
+    )
+```
+
+Usage:
+
+```python
+from pathlib import Path
+from abx_pkg import bin_version
+
+version = bin_version(Path('/usr/bin/curl'))
+print(version)  # SemVer('7.81.0')
+
+# Custom version args
+version = bin_version(Path('/usr/bin/python3'), args=['-V'])
+print(version)  # SemVer('3.11.0') etc.
+```
+
+## full_text attribute
+
+Every parsed `SemVer` stores the original first line of the version output as `full_text`:
+
+```python
+v = SemVer.parse('curl 8.4.0 (x86_64-apple-darwin23.0) libcurl/8.4.0')
+print(str(v))        # '8.4.0'
+print(v.full_text)   # 'curl 8.4.0 (x86_64-apple-darwin23.0) libcurl/8.4.0'
+```
+
+This lets you log the full version banner without re-running the version command.
+
+## Pydantic integration
+
+`SemVer` is used as a Pydantic field type throughout `abx-pkg`. It validates and coerces inputs automatically:
+
+```python
+from abx_pkg import Binary, SemVer
+
+# SemVer fields accept strings, tuples, or SemVer instances
+curl = Binary(name='curl', min_version='7.0.0')         # string
+curl = Binary(name='curl', min_version=(7, 0, 0))       # tuple
+curl = Binary(name='curl', min_version=SemVer(7, 0, 0)) # SemVer
+```
+
+Django model example:
+
+```python
+from abx_pkg import SemVer
+from django_pydantic_field import SchemaField
+
+class InstalledBinary(models.Model):
+    version: SemVer = SchemaField(default=(0, 0, 1))
+```

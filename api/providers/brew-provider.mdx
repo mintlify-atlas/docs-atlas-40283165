@@ -1,0 +1,74 @@
+---
+title: "BrewProvider"
+description: "A BinProvider that installs packages via Homebrew on macOS and Linux."
+---
+
+## Class Signature
+
+```python
+class BrewProvider(BinProvider):
+```
+
+Defined in `abx_pkg/binprovider_brew.py`. Uses the `brew` command to install, upgrade, and uninstall Homebrew formulae. Works on both macOS (including Apple Silicon) and Linux (Linuxbrew).
+
+<Note>
+BrewProvider checks for binaries in Homebrew's Cellar and opt directories in addition to the standard `bin` symlink directory, so it can locate "keg-only" formulae like `curl` that are not linked into the default PATH.
+</Note>
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" default="'brew'">
+  Provider identifier string. Always `'brew'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'brew'">
+  The Homebrew executable.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr" default="'/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin'">
+  Colon-separated candidate directories for Homebrew binaries. Covers Linuxbrew, Apple Silicon macOS, and Intel macOS defaults. Trimmed to only accessible paths at validation time.
+</ParamField>
+
+<ParamField path="brew_prefix" type="Path" default="'/opt/homebrew' (arm64 macOS) or '/usr/local' (Intel macOS) or '/home/linuxbrew/.linuxbrew' (Linux)">
+  The resolved Homebrew prefix directory. Used to construct Cellar and opt search paths.
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]" default="None">
+  Effective user ID. Auto-detected from the owner of the Homebrew binary (never runs as root).
+</ParamField>
+
+## Overridden Methods
+
+| Method | Description |
+|--------|-------------|
+| `default_install_handler` | Runs `brew install <packages>`. Runs `brew update` first if the last check was more than 24 hours ago. Prefers Pyinfra then Ansible when available. |
+| `default_update_handler` | Runs `brew upgrade <packages>`. |
+| `default_uninstall_handler` | Runs `brew uninstall <packages>`. |
+| `default_abspath_handler` | Searches standard `bin`, the namespaced `opt/<name>/bin`, and `Cellar/<name>/*/bin` paths to locate the binary. |
+| `default_version_handler` | Extracts version from the Cellar path when possible; falls back to `--version` flag, `brew list --formulae`, and `brew info`. |
+
+## Model Validators
+
+- **`load_PATH`** — After initialization, auto-detects the correct Homebrew prefix for the current OS/architecture and updates `PATH` and `brew_prefix` accordingly. Sets `PATH` to `''` if `brew` is not found on the host.
+
+## Usage Example
+
+```python
+from abx_pkg import BrewProvider
+
+brew = BrewProvider()
+
+if brew.is_valid:
+    result = brew.load_or_install('wget')
+    print(result.abspath)   # e.g. /opt/homebrew/bin/wget
+    print(result.version)   # e.g. SemVer(1, 21, 4)
+
+    # Keg-only formula (not symlinked into /opt/homebrew/bin)
+    curl = brew.load_or_install('curl')
+    print(curl.abspath)   # e.g. /opt/homebrew/opt/curl/bin/curl
+```
+
+## See Also
+
+- [BrewProvider concept guide](/providers/brew)
+- [BinProvider base class](/api/binprovider)

@@ -1,0 +1,114 @@
+---
+title: "DockerProvider"
+description: "A BinProvider that wraps Docker images as executable shell scripts, making containers callable like regular binaries."
+---
+
+## Class Signature
+
+```python
+class DockerProvider(BinProvider):
+```
+
+Defined in `abx_pkg/binprovider_docker.py`. Installs Docker images and writes a thin shell wrapper script into `docker_shim_dir`. The wrapper passes all arguments through to `docker run`, mounting the current working directory and running as the calling user.
+
+<Note>
+Installing a binary with `DockerProvider` does two things: pulls the Docker image with `docker pull`, and writes a wrapper shell script to `<docker_shim_dir>/<bin_name>`. The wrapper is a standard executable that can be called like any other binary.
+</Note>
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" default="'docker'">
+  Provider identifier string. Always `'docker'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'docker'">
+  The Docker CLI executable.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr" default="''">
+  Initially empty. Populated at validation time to include `docker_shim_dir`.
+</ParamField>
+
+<ParamField path="docker_shim_dir" type="Path" default="Path(os.environ.get('ABX_PKG_DOCKER_ROOT', '~/.cache/abx-pkg/docker')).expanduser() / 'bin'">
+  Directory where wrapper shell scripts are written. Added to `PATH` automatically.
+</ParamField>
+
+<ParamField path="docker_run_args" type="List[str]" default="['--rm', '-i']">
+  Base arguments passed to `docker run` inside each generated wrapper script. The wrapper also adds `--user $(id -u):$(id -g)`, `-v $workdir:$workdir`, and `-w $workdir` at runtime.
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]" default="None">
+  Effective user ID. Auto-detected from the owner of `docker_shim_dir`.
+</ParamField>
+
+## Overridden Methods
+
+| Method | Description |
+|--------|-------------|
+| `default_install_args_handler` | Returns `[f"{bin_name}:latest"]` — appends `:latest` tag by default. |
+| `default_install_handler` | Runs `docker pull <image_ref>` for each image, writes `<docker_shim_dir>/<bin_name>` wrapper script, and writes JSON metadata. |
+| `default_update_handler` | Delegates to `default_install_handler` (re-pulls the image). |
+| `default_uninstall_handler` | Removes the wrapper script, deletes metadata, and runs `docker image rm --force` for each image. |
+| `default_abspath_handler` | Returns `<docker_shim_dir>/<bin_name>` if the wrapper file exists. |
+| `default_version_handler` | Reads the stored image tag from the JSON metadata file and parses it as a `SemVer`. |
+
+## Generated Wrapper Script
+
+Each installed binary becomes an executable shell script at `<docker_shim_dir>/<bin_name>` with the following structure:
+
+```sh
+#!/usr/bin/env sh
+set -eu
+workdir="${PWD:-$(pwd)}"
+exec "/usr/bin/docker" run --rm -i --user "$(id -u):$(id -g)" -v "$workdir:$workdir" -w "$workdir" "<image_ref>" "$@"
+```
+
+This mounts the current working directory into the container at the same path, preserving relative file references in command arguments.
+
+## Metadata
+
+DockerProvider writes a JSON metadata file alongside each wrapper at `<docker_shim_dir>/../metadata/<bin_name>.json`:
+
+```json
+{
+  "image": "yt-dlp/yt-dlp:latest",
+  "tag": "latest"
+}
+```
+
+The stored `tag` is used as the binary version when `get_version()` is called.
+
+## Usage Example
+
+```python
+from abx_pkg import DockerProvider
+
+docker = DockerProvider()
+
+# Install yt-dlp as a Docker wrapper
+result = docker.load_or_install('yt-dlp/yt-dlp')
+print(result.abspath)   # e.g. /home/user/.cache/abx-pkg/docker/bin/yt-dlp/yt-dlp
+print(result.version)   # SemVer parsed from the image tag
+
+# Use a specific image tag
+from abx_pkg import Binary
+ytdlp = Binary(
+    name='yt-dlp',
+    binproviders=[docker],
+    overrides={
+        'docker': {
+            'install_args': ['yt-dlp/yt-dlp:2024.11.18'],
+        }
+    },
+)
+loaded = ytdlp.load_or_install()
+```
+
+<Tip>
+Set `ABX_PKG_DOCKER_ROOT` in the environment to change the default location for wrapper scripts and metadata files.
+</Tip>
+
+## See Also
+
+- [DockerProvider concept guide](/providers/docker)
+- [BinProvider base class](/api/binprovider)

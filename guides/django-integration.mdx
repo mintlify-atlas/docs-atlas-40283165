@@ -1,0 +1,237 @@
+---
+title: "Django Integration"
+description: "Store Binary and BinProvider objects in Django model fields and display them in the admin UI."
+---
+
+`abx-pkg` integrates with Django to give you type-checked model fields, automatic JSON serialization, and a built-in admin data view for browsing installed binaries.
+
+<Steps>
+  <Step title="Install the required packages">
+    ```bash
+    pip install abx-pkg django-admin-data-views django-pydantic-field django-jsonform
+    ```
+
+    | Package | Purpose |
+    |---|---|
+    | `abx-pkg` | Core library |
+    | `django-admin-data-views` | Read-only admin list/detail views for arbitrary data |
+    | `django-pydantic-field` | Store pydantic models (Binary, BinProvider, SemVer) as DB fields |
+    | `django-jsonform` | Auto-generated forms for editing pydantic schema fields |
+  </Step>
+
+  <Step title="Add apps to INSTALLED_APPS">
+    ```python
+    # settings.py
+    INSTALLED_APPS = [
+        'django.contrib.admin',
+        'django.contrib.auth',
+        'django.contrib.contenttypes',
+        'django.contrib.sessions',
+        'django.contrib.messages',
+        'django.contrib.staticfiles',
+
+        'admin_data_views',
+        'django_jsonform',
+
+        'abx_pkg',
+
+        'your_app',
+    ]
+    ```
+  </Step>
+
+  <Step title="Configure abx-pkg and admin data views in settings.py">
+    Point `ABX_PKG_GET_ALL_BINARIES` and `ABX_PKG_GET_BINARY` at functions in your project that return the binaries you want displayed in the admin:
+
+    ```python
+    # settings.py
+
+    # point these to functions that return your list of binaries / a single binary
+    ABX_PKG_GET_ALL_BINARIES = 'your_app.views.get_all_binaries'
+    ABX_PKG_GET_BINARY = 'your_app.views.get_binary'
+
+    ADMIN_DATA_VIEWS = {
+        "NAME": "Environment",
+        "URLS": [
+            {
+                "route": "binaries/",
+                "view": "abx_pkg.views.binaries_list_view",
+                "name": "binaries",
+                "items": {
+                    "route": "<str:key>/",
+                    "view": "abx_pkg.views.binary_detail_view",
+                    "name": "binary",
+                },
+            },
+        ],
+    }
+    ```
+
+    Then implement those view functions:
+
+    ```python
+    # your_app/views.py
+    from abx_pkg import Binary
+    from abx_pkg import settings as abx_settings
+
+    def get_all_binaries() -> list[Binary]:
+        return [
+            Binary(name='bash'),
+            Binary(name='python'),
+            Binary(name='brew'),
+            Binary(name='git'),
+        ]
+
+    def get_binary(name: str) -> Binary:
+        for binary in abx_settings.get_all_abx_pkg_binaries():
+            if binary.name == name:
+                return binary
+        return None
+    ```
+  </Step>
+
+  <Step title="Define a Django model with Binary and BinProvider fields">
+    Use `SchemaField` from `django-pydantic-field` to store `Binary`, `BinProvider`, and `SemVer` values directly in model fields—no manual JSON serialization needed:
+
+    ```python
+    # your_app/models.py
+    from django.db import models
+    from django_pydantic_field import SchemaField
+
+    from abx_pkg import BinProvider, EnvProvider, Binary, SemVer
+
+    DEFAULT_PROVIDER = EnvProvider()
+
+    class Dependency(models.Model):
+        """Example model storing BinProvider and Binary data"""
+
+        label = models.CharField(max_length=63)
+
+        default_binprovider: BinProvider = SchemaField(default=DEFAULT_PROVIDER)
+
+        binaries: list[Binary] = SchemaField(default=[])
+
+        min_version: SemVer = SchemaField(default=(0, 0, 1))
+
+        class Meta:
+            verbose_name_plural = 'Dependencies'
+    ```
+
+    The README also shows a single-binary pattern:
+
+    ```python
+    # models.py (alternative: store one Binary + its providers)
+    from typing import List
+    from django.db import models
+    from pydantic import InstanceOf
+    from abx_pkg import BinProvider, Binary, SemVer
+    from django_pydantic_field import SchemaField
+
+    class InstalledBinary(models.Model):
+        name = models.CharField(max_length=63)
+        binary: Binary = SchemaField()
+        binproviders: list[InstanceOf[BinProvider]] = SchemaField(default=[])
+        version: SemVer = SchemaField(default=(0, 0, 1))
+    ```
+  </Step>
+
+  <Step title="Save and query Binary objects">
+    Save a `Binary` instance to the database:
+
+    ```python
+    from abx_pkg import Binary, EnvProvider
+    from your_app.models import InstalledBinary
+
+    env = EnvProvider()
+
+    # find existing curl Binary in $PATH
+    curl = Binary(name='curl').load()
+
+    # save it to the DB using our model
+    obj = InstalledBinary(
+        name='curl',
+        binary=curl,            # store Binary/BinProvider/SemVer values directly
+        binproviders=[env],     # no manual JSON serialization needed
+    )
+    obj.save()
+    ```
+
+    When fetching back from the DB, the `Binary` field is auto-deserialized and immediately usable:
+
+    ```python
+    obj = InstalledBinary.objects.get(name='curl')
+
+    # transparently deserialized and ready to use:
+    assert obj.binary.abspath == curl.abspath
+    print(obj.binary.abspath)          # Path('/usr/local/bin/curl')
+    obj.binary.exec(['--version'])     # curl 7.81.0 (x86_64-apple-darwin23.0) libcurl/7.81.0 ...
+    ```
+  </Step>
+
+  <Step title="Register the admin view">
+    If you use the default `admin.site`, `abx_pkg` registers its views automatically when you add it to `INSTALLED_APPS`.
+
+    If you use a **custom admin site**, call `register_admin_views` manually:
+
+    ```python
+    # admin.py
+    from django.contrib import admin
+    from abx_pkg.admin import register_admin_views
+
+    class YourSiteAdmin(admin.AdminSite):
+        """Your customized version of admin.AdminSite"""
+        ...
+
+    custom_admin = YourSiteAdmin()
+    custom_admin.register(get_user_model())
+    # ...
+    register_admin_views(custom_admin)
+    ```
+
+    To also register models with the `DependencyAdmin` shown in the example project:
+
+    ```python
+    # admin.py (from django_example_project)
+    from django.contrib import admin
+    from django_jsonform.widgets import JSONFormWidget
+    from django_pydantic_field.v2.fields import PydanticSchemaField
+    from your_app.models import Dependency
+
+    class DependencyAdmin(admin.ModelAdmin):
+        formfield_overrides = {PydanticSchemaField: {"widget": JSONFormWidget}}
+
+    admin.site.register(Dependency, DependencyAdmin)
+    ```
+  </Step>
+</Steps>
+
+## JSONFormWidget (Coming Soon)
+
+<Warning>
+The `django-jsonform` widget for editing `Binary` and `BinProvider` fields directly in the admin form is **not yet fully supported**. It is blocked on the following upstream issues in `django-pydantic-field`:
+
+- https://github.com/surenkov/django-pydantic-field/issues/64
+- https://github.com/surenkov/django-pydantic-field/issues/65
+- https://github.com/surenkov/django-pydantic-field/issues/66
+
+The read-only list and detail views provided by `django-admin-data-views` work today and are the recommended way to inspect binary state in the admin.
+</Warning>
+
+## Running the Example Project
+
+A fully wired example project is included in the repository:
+
+```bash
+git clone https://github.com/ArchiveBox/abx-pkg
+cd abx-pkg
+
+pip install -e .               # install abx_pkg from source
+
+cd django_example_project/
+
+./manage.py makemigrations     # create migrations if needed
+./manage.py migrate            # run them to create the demo sqlite DB
+./manage.py createsuperuser    # create an admin user
+
+./manage.py runserver          # open http://127.0.0.1:8000/admin/
+```

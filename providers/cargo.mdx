@@ -1,0 +1,148 @@
+---
+title: "CargoProvider"
+description: "Install Rust binaries from crates.io using cargo install."
+---
+
+`CargoProvider` wraps `cargo install` to build and install Rust crate binaries from crates.io or any Cargo-compatible registry.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | Limited (requires Rust toolchain) |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'cargo'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'cargo'">
+  The Cargo binary. Must be present in `$PATH` or in `cargo_home/bin`.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="''">
+  Initially empty. Populated at initialisation with `{cargo_home}/bin` and, if `cargo_root` is set, `{cargo_root}/bin`.
+</ParamField>
+
+<ParamField path="cargo_home" type="Path" default="$CARGO_HOME or ~/.cargo">
+  The Cargo home directory. Used to locate the `cargo` binary and as the default install root.
+</ParamField>
+
+<ParamField path="cargo_root" type="Optional[Path]" default="None">
+  When set, binaries are installed into `{cargo_root}/bin` using `cargo install --root {cargo_root}`. When `None`, binaries go into `{cargo_home}/bin`.
+</ParamField>
+
+<ParamField path="cargo_install_args" type="List[str]" default="['--locked']">
+  Extra flags passed to every `cargo install` invocation. `--locked` pins dependencies to the `Cargo.lock` file.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import CargoProvider
+
+cargo = CargoProvider()
+
+# Install a crate
+rg = cargo.load_or_install('ripgrep')
+print(rg.abspath)    # Path('/home/user/.cargo/bin/rg')
+print(rg.version)    # SemVer('14.1.0')
+
+# Update (reinstalls with --force)
+cargo.update('ripgrep')
+
+# Uninstall
+cargo.uninstall('ripgrep')
+```
+
+## Custom install root
+
+```python
+from pathlib import Path
+from abx_pkg import CargoProvider
+
+cargo = CargoProvider(cargo_root=Path('/opt/myapp/cargo'))
+
+# Binaries go to /opt/myapp/cargo/bin
+rg = cargo.load_or_install('ripgrep')
+print(rg.abspath)   # Path('/opt/myapp/cargo/bin/rg')
+```
+
+## Install behaviour
+
+The install command issued is:
+
+```bash
+# without cargo_root
+cargo install --locked <packages>
+
+# with cargo_root
+cargo install --locked --root /opt/myapp/cargo <packages>
+```
+
+Updates use `cargo install --force --locked ...`. Uninstalls use `cargo uninstall ...`.
+
+The `CARGO_HOME` environment variable is set for every subprocess call, and `CARGO_INSTALL_ROOT` is set when `cargo_root` is configured.
+
+## Implementing a custom provider (advanced)
+
+The README shows an example of subclassing `BinProvider` directly to implement the same Cargo behaviour from scratch:
+
+```python
+from subprocess import run, PIPE
+import os, sys
+from pathlib import Path
+from abx_pkg import BinProvider, BinProviderName, BinName, SemVer
+
+class CargoProvider(BinProvider):
+    name: BinProviderName = 'cargo'
+
+    def on_setup_paths(self):
+        if '~/.cargo/bin' not in sys.path:
+            sys.path.append('~/.cargo/bin')
+
+    def on_install(self, bin_name: BinName, **context):
+        install_args = self.on_get_install_args(bin_name)
+        installer_process = run(['cargo', 'install', *install_args.split(' ')], capture_output=True, text=True)
+        assert installer_process.returncode == 0
+
+    def on_get_install_args(self, bin_name: BinName, **context):
+        return [bin_name]
+
+    def on_get_abspath(self, bin_name: BinName, **context):
+        self.on_setup_paths()
+        return Path(os.which(bin_name))
+
+    def on_get_version(self, bin_name: BinName, **context):
+        self.on_setup_paths()
+        return SemVer(run([bin_name, '--version'], stdout=PIPE).stdout.decode())
+
+cargo = CargoProvider()
+rg = cargo.install(bin_name='ripgrep')
+print(rg.binprovider)   # CargoProvider()
+print(rg.version)       # SemVer(14, 1, 0)
+```
+
+## Overrides pattern
+
+```python
+from abx_pkg import CargoProvider
+
+cargo = CargoProvider(
+    overrides={
+        'ripgrep': {
+            # the crate name is 'ripgrep' but the installed binary is 'rg'
+            'install_args': ['ripgrep'],
+        },
+    }
+)
+
+rg = cargo.load_or_install('rg')
+```
+
+<Note>
+  `cargo install` compiles from source, which can take several minutes the first time. Set a longer `install_timeout` if needed: `CargoProvider().get_provider_with_overrides(install_timeout=600)`.
+</Note>

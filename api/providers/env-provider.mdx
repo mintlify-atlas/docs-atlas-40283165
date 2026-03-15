@@ -1,0 +1,71 @@
+---
+title: "EnvProvider"
+description: "A read-only BinProvider that searches for binaries in the system $PATH environment. Does not install packages."
+---
+
+## Class Signature
+
+```python
+class EnvProvider(BinProvider):
+```
+
+Defined in `abx_pkg/binprovider.py`. `EnvProvider` is the simplest provider — it scans the environment `$PATH` for already-installed binaries. It intentionally has **no install capability**; all install/update/uninstall operations are no-ops.
+
+<Note>
+`EnvProvider` is used internally as the fallback discovery mechanism for other providers when they need to locate their own `INSTALLER_BIN` (e.g. finding the absolute path to `brew`, `npm`, etc.).
+</Note>
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" default="'env'">
+  Provider identifier string. Always `'env'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'which'">
+  The underlying binary used to locate other binaries. Defaults to `which`.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr" default="DEFAULT_ENV_PATH">
+  Colon-separated list of directories to search. Defaults to the current process `$PATH`, with the directory containing the active Python executable prepended if not already present.
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]" default="None">
+  Effective user ID to run subprocesses as. `None` means auto-detect.
+</ParamField>
+
+## Overridden Behavior
+
+| Action | Behavior |
+|--------|----------|
+| `install` | No-op — returns a message stating env is read-only |
+| `update` | No-op — returns a message stating env is read-only |
+| `uninstall` | No-op — always returns `False` |
+
+The `python` binary is special-cased: its `abspath` is set to `sys.executable` and its `version` is derived from `sys.version_info` at import time.
+
+## Usage Example
+
+```python
+from abx_pkg import EnvProvider
+
+env = EnvProvider()
+
+# Check if a binary exists on $PATH
+wget = env.load('wget')
+if wget:
+    print(wget.abspath)   # e.g. /usr/bin/wget
+    print(wget.version)   # e.g. SemVer(1, 21, 4)
+
+# install() is a no-op
+result = env.install('wget')
+# result is None — EnvProvider never installs anything
+```
+
+<Tip>
+Use `EnvProvider` when you want to check whether a binary is already available on the system without ever triggering an installation.
+</Tip>
+
+## See Also
+
+- [EnvProvider concept guide](/providers/env)
+- [BinProvider base class](/api/binprovider)

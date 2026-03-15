@@ -1,0 +1,89 @@
+---
+title: "NixProvider"
+description: "A BinProvider that installs packages into a Nix profile using nix profile install."
+---
+
+## Class Signature
+
+```python
+class NixProvider(BinProvider):
+```
+
+Defined in `abx_pkg/binprovider_nix.py`. Uses the `nix` CLI with flake support to install packages into a per-user (or custom) Nix profile. Requires the `nix-command` and `flakes` experimental features.
+
+<Note>
+NixProvider installs packages as `nixpkgs#<bin_name>` by default (e.g. `nixpkgs#wget`). Override `install_args` in your `Binary` definition to use a custom flake reference such as `github:NixOS/nixpkgs/nixos-24.11#wget`.
+</Note>
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" default="'nix'">
+  Provider identifier string. Always `'nix'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'nix'">
+  The Nix CLI executable.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr" default="''">
+  Initially empty. Populated at validation time to include `<nix_profile>/bin`.
+</ParamField>
+
+<ParamField path="nix_profile" type="Path" default="Path(os.environ.get('ABX_PKG_NIX_PROFILE', '~/.nix-profile')).expanduser()">
+  Path to the Nix profile directory. All installs are scoped to this profile via `--profile <nix_profile>`.
+</ParamField>
+
+<ParamField path="nix_state_dir" type="Optional[Path]" default="None">
+  Optional override for `XDG_STATE_HOME` used by Nix. Also sets `XDG_CACHE_HOME` to `<nix_state_dir>/cache`.
+</ParamField>
+
+<ParamField path="nix_install_args" type="List[str]" default="['--extra-experimental-features', 'nix-command', '--extra-experimental-features', 'flakes']">
+  Arguments passed to every `nix profile` subcommand to enable required experimental features.
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]" default="None">
+  Effective user ID. Auto-detected from the owner of the profile's parent directory.
+</ParamField>
+
+## Overridden Methods
+
+| Method | Description |
+|--------|-------------|
+| `default_install_args_handler` | Returns `[f"nixpkgs#{bin_name}"]`. |
+| `default_install_handler` | Runs `nix profile install --extra-experimental-features nix-command flakes --profile <profile> <packages>`. |
+| `default_update_handler` | Runs `nix profile upgrade ... --profile <profile> <element>`. |
+| `default_uninstall_handler` | Runs `nix profile remove ... --profile <profile> <element>`, then recreates the profile `bin` dir. |
+
+## Computed Fields
+
+- **`INSTALLER_BIN_ABSPATH`** — Searches `/nix/var/nix/profiles/default/bin` in addition to `DEFAULT_ENV_PATH` to find the `nix` binary.
+- **`is_valid`** — Returns `False` if `<nix_profile>/bin` exists but is not readable, or if `nix` is not found.
+
+## Usage Example
+
+```python
+from pathlib import Path
+from abx_pkg import NixProvider
+
+# Install into ~/.nix-profile
+nix = NixProvider()
+result = nix.load_or_install('wget')
+print(result.abspath)   # e.g. /home/user/.nix-profile/bin/wget
+
+# Isolated profile
+nix_isolated = NixProvider(
+    nix_profile=Path('/opt/myapp/nix-profile'),
+    nix_state_dir=Path('/opt/myapp/nix-state'),
+)
+result = nix_isolated.load_or_install('ffmpeg')
+print(result.abspath)   # e.g. /opt/myapp/nix-profile/bin/ffmpeg
+```
+
+<Tip>
+Set `ABX_PKG_NIX_PROFILE` in the environment to override the default profile path without code changes.
+</Tip>
+
+## See Also
+
+- [NixProvider concept guide](/providers/nix)
+- [BinProvider base class](/api/binprovider)

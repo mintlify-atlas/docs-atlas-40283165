@@ -1,0 +1,104 @@
+---
+title: "AptProvider"
+description: "Install system packages on Ubuntu and Debian Linux using apt-get."
+---
+
+`AptProvider` wraps `apt-get` to install, update, and remove system packages on Debian-based Linux distributions (Ubuntu, Debian, etc.). It requires root privileges and runs all commands as `euid=0` by default.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Ubuntu / Debian Linux | Yes |
+| Other Linux | No (requires `dpkg`) |
+| macOS | No |
+| Windows | No |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'apt'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'apt-get'">
+  The underlying package manager binary. Must be present and accessible on the host.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="''">
+  Initially empty. On initialisation the provider queries `dpkg -L bash` to find the directories where `dpkg` installs binaries and populates `PATH` from those results.
+</ParamField>
+
+<ParamField path="euid" type="int" default="0">
+  All apt commands are always executed as root (`uid=0`). This cannot be overridden on the instance.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import AptProvider
+
+apt = AptProvider()
+
+# Install a package
+curl = apt.install(bin_name='curl')
+print(curl.abspath)   # Path('/usr/bin/curl')
+print(curl.version)   # SemVer('8.4.0')
+print(curl.sha256)    # 9fd780521c97365f94c90724d80a889097ae1eeb2ffce67b87869cb7e79688ec
+curl.exec(['--version'])   # curl 7.81.0 (x86_64-pc-linux-gnu) ...
+
+# Update a package
+curl = apt.update(bin_name='curl')
+assert curl.is_valid
+
+# Remove a package
+assert apt.uninstall(bin_name='curl') is True
+```
+
+## Install behaviour
+
+The install handler attempts three strategies in order:
+
+1. **pyinfra** — if `pyinfra` is installed, delegates to `operations.apt.packages`.
+2. **Ansible** — if `ansible` is installed, delegates to `ansible.builtin.apt`.
+3. **Direct shell** — falls back to calling `apt-get` directly:
+
+```bash
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends <packages>
+```
+
+The `apt-get update` step is rate-limited and only runs once per day (`UPDATE_CHECK_INTERVAL = 86400` seconds).
+
+## PATH detection
+
+`AptProvider` auto-detects its search PATH at initialisation time by running:
+
+```python
+dpkg_install_dirs = self.exec(bin_name=dpkg_abspath, cmd=["-L", "bash"], quiet=True)
+```
+
+All lines ending in `/bin` are extracted and prepended to `self.PATH`.
+
+<Warning>
+  `AptProvider` requires `dpkg` to be present. On systems without `dpkg`, `is_valid` returns `False` and all install operations raise an exception.
+</Warning>
+
+## Overrides pattern
+
+Use overrides to map a binary name to different package names:
+
+```python
+from abx_pkg import AptProvider
+
+apt = AptProvider(
+    overrides={
+        'yt-dlp': {
+            'install_args': ['yt-dlp', 'ffmpeg'],  # install two packages for one binary
+        },
+    }
+)
+
+ytdlp = apt.load_or_install('yt-dlp')
+```
+
+Override values for `install_args` can be a list, a callable returning a list, or a string reference to a method on the provider instance (e.g. `'self.my_method'`).

@@ -1,0 +1,177 @@
+---
+title: "SemVer"
+description: "API reference for the SemVer type — a named tuple subclass for parsing, comparing, and formatting semantic version strings."
+---
+
+`SemVer` is a `NamedTuple` subclass that stores a version as `(major, minor, patch)` integer components. It parses version strings from real-world command output, handling formats like `GNU Wget 1.24.5` or `Google Chrome 124.0.6367.208`.
+
+```python
+from abx_pkg import SemVer
+
+v = SemVer.parse('curl 8.4.0 (x86_64-apple-darwin)')
+print(v)         # '8.4.0'
+print(v.major)   # 8
+print(v.minor)   # 4
+print(v.patch)   # 0
+```
+
+## Class definition
+
+```python
+from collections import namedtuple
+
+SemVerTuple = namedtuple('SemVerTuple', ('major', 'minor', 'patch'), defaults=(0, 0, 0))
+
+class SemVer(SemVerTuple):
+    major: int
+    minor: int = 0
+    patch: int = 0
+```
+
+Because `SemVer` is a `NamedTuple`, it supports tuple unpacking, indexing, and all standard comparison operators through its underlying numeric components.
+
+## Fields
+
+<ParamField path="major" type="int" required>
+  The major version component. Always an integer.
+</ParamField>
+
+<ParamField path="minor" type="int">
+  The minor version component. Defaults to `0`.
+</ParamField>
+
+<ParamField path="patch" type="int">
+  The patch version component. Defaults to `0`.
+</ParamField>
+
+## Constructor
+
+`SemVer` accepts multiple input forms:
+
+```python
+# From a dotted string
+SemVer('1.2.3')          # SemVer(major=1, minor=2, patch=3)
+
+# From integers
+SemVer(1, 2, 3)          # SemVer(major=1, minor=2, patch=3)
+
+# From a tuple or list
+SemVer(('1', '2', '3'))  # SemVer(major=1, minor=2, patch=3)
+SemVer([1, 2, 3])        # SemVer(major=1, minor=2, patch=3)
+
+# From raw version command output
+SemVer('GNU Wget 1.24.5 built on darwin23.2.0.')  # SemVer(major=1, minor=24, patch=5)
+```
+
+Returns `None` if the input is empty or unparseable.
+
+## Class methods
+
+### `SemVer.parse()`
+
+```python
+@classmethod
+def parse(
+    cls,
+    version_stdout: str | tuple[str | int, ...] | list[str | int],
+) -> Optional['SemVer']
+```
+
+Parses a version number from command-line output or a version string. Examines the first line of the input, splits on whitespace, and picks the first token that looks like `X.Y.Z` or `X.Y`.
+
+Returns `None` if no version-like token is found.
+
+**Supported input formats:**
+
+```python
+SemVer.parse('Google Chrome 124.0.6367.208')            # SemVer(124, 0, 6367)
+SemVer.parse('GNU Wget 1.24.5 built on darwin23.2.0.')  # SemVer(1, 24, 5)
+SemVer.parse('curl 8.4.0 (x86_64-apple-darwin23.0)')   # SemVer(8, 4, 0)
+SemVer.parse('2024.04.09')                              # SemVer(2024, 4, 9)
+SemVer.parse('5.2.26(1)-release')                      # SemVer(5, 2, 26)
+SemVer.parse('')                                        # None
+SemVer.parse('not a version')                          # None
+```
+
+<Expandable title="Parsing algorithm">
+  1. Convert input to a string (decode bytes if needed).
+  2. Take the first line and split into up to 5 whitespace-separated tokens.
+  3. For each token, strip leading `v`, split on any non-digit character, and take the first 3 digit-only chunks.
+  4. Keep only tokens that look like `X.Y`, `X.Y.Z`, or `X.Y.Z.W` where each chunk is purely numeric.
+  5. Take the first matching token and truncate to 3 components: `(major, minor, patch)`.
+  6. Construct and return a `SemVer` with `full_text` set to the original first line.
+</Expandable>
+
+## String representation
+
+### `__str__()`
+
+```python
+def __str__(self) -> str:
+    return '.'.join(str(chunk) for chunk in self)
+```
+
+Returns the version as a dotted string:
+
+```python
+str(SemVer(1, 2, 3))   # '1.2.3'
+str(SemVer(2024, 4, 9)) # '2024.4.9'
+```
+
+## Comparison operators
+
+Because `SemVer` is a `NamedTuple` (itself a `tuple` subclass), all standard Python comparison operators work by comparing components lexicographically from left to right:
+
+```python
+SemVer(1, 0, 0) < SemVer(2, 0, 0)   # True
+SemVer(1, 2, 3) <= SemVer(1, 2, 3)  # True
+SemVer(1, 2, 3) == SemVer(1, 2, 3)  # True
+SemVer(2, 0, 0) >= SemVer(1, 9, 9)  # True
+SemVer(2, 0, 0) > SemVer(1, 9, 9)   # True
+```
+
+Comparison follows standard tuple ordering: `major` is compared first, then `minor`, then `patch`.
+
+## Helper function
+
+### `bin_version()`
+
+```python
+def bin_version(
+    bin_path: HostBinPath,
+    args: tuple = ('--version',),
+) -> SemVer | None
+```
+
+A standalone helper that runs a binary with the given arguments and parses the output as a `SemVer`. Defaults to `--version`.
+
+```python
+from abx_pkg.semver import bin_version
+from pathlib import Path
+
+v = bin_version(Path('/usr/bin/curl'))
+print(v)  # SemVer(7, 81, 0)
+
+v = bin_version(Path('/usr/bin/python3'), args=('--version',))
+print(v)  # SemVer(3, 11, 0)
+```
+
+Returns `None` if the binary produces no parseable version output.
+
+## Pydantic integration
+
+`SemVer` works as a pydantic field type. Fields annotated with `SemVer` automatically coerce strings and tuples:
+
+```python
+from pydantic import BaseModel
+from abx_pkg import SemVer
+
+class Config(BaseModel):
+    min_version: SemVer | None = None
+
+c = Config(min_version='1.2.3')
+print(c.min_version)         # SemVer(major=1, minor=2, patch=3)
+print(c.min_version >= SemVer(1, 0, 0))  # True
+```
+
+`Binary.min_version` and `Binary.loaded_version` both use `SemVer` with a `BeforeValidator` that calls `SemVer()` on the raw input value.

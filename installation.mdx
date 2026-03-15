@@ -1,0 +1,73 @@
+---
+title: "Installation"
+description: "Install abx-pkg in your Python project. Requires Python 3.11 or later."
+---
+
+## Requirements
+
+- Python 3.11 or later
+- pip 26+ (included in the core dependencies)
+
+## Install abx-pkg
+
+<CodeGroup>
+
+```bash pip
+pip install abx-pkg
+```
+
+```bash uv
+uv add abx-pkg
+```
+
+</CodeGroup>
+
+## Optional extras
+
+`abx-pkg` supports optional driver backends for `pyinfra` and `ansible`. Install them as extras if you plan to use `PyinfraProvider` or `AnsibleProvider`.
+
+<CodeGroup>
+
+```bash pyinfra
+pip install abx-pkg[pyinfra]
+```
+
+```bash ansible
+pip install abx-pkg[ansible]
+```
+
+```bash all extras
+pip install abx-pkg[all]
+```
+
+</CodeGroup>
+
+## Core dependencies
+
+These packages are installed automatically with `abx-pkg`:
+
+| Package | Version | Purpose |
+|---|---|---|
+| `pydantic` | >=2.12.5 | Type validation and JSON schema generation |
+| `typing-extensions` | >=4.15.0 | Backported typing utilities |
+| `platformdirs` | >=4.9.2 | Cross-platform directory resolution |
+| `pip` | >=26.0.1 | Required for `PipProvider` |
+
+## Verify installation
+
+```python
+from abx_pkg import Binary, EnvProvider
+
+curl = Binary('curl').load()
+print(curl.abspath, curl.version)
+# Path('/usr/bin/curl') SemVer('7.81.0')
+```
+
+<Note>
+  `abx-pkg` was previously called `pydantic-pkgr`. It was renamed on 2024-11-12. If you have `pydantic-pkgr` installed, uninstall it before installing `abx-pkg` to avoid conflicts.
+
+  ```bash
+  pip uninstall pydantic-pkgr
+  pip install abx-pkg
+  ```
+</Note>

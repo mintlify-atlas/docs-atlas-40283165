@@ -1,0 +1,139 @@
+---
+title: "DockerProvider"
+description: "Run commands via Docker container images using generated wrapper scripts."
+---
+
+`DockerProvider` does not install traditional binaries. Instead, for each package it pulls a Docker image and writes a small shell wrapper script that calls `docker run` with the image. The wrapper is stored in `docker_shim_dir` and appears to callers as a regular executable binary.
+
+The binary version is parsed from the image tag, so semver-compatible tags (e.g. `alpine:3.20.1`) work best.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | Limited |
+
+<Note>
+  Docker must be installed and the Docker daemon must be running. The provider checks for the `docker` binary in `$PATH`.
+</Note>
+
+## Key fields
+
+<ParamField path="name" type="str" default="'docker'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'docker'">
+  The Docker CLI binary.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="''">
+  Initially empty. On startup the provider appends `docker_shim_dir` so generated wrapper scripts are discoverable.
+</ParamField>
+
+<ParamField path="docker_shim_dir" type="Path" default="~/.cache/abx-pkg/docker/bin">
+  Directory where wrapper shell scripts are written. Override via the `ABX_PKG_DOCKER_ROOT` environment variable (the shim dir is `{root}/bin`).
+</ParamField>
+
+<ParamField path="docker_run_args" type="List[str]" default="['--rm', '-i']">
+  Flags added to every `docker run` call in the generated wrapper scripts. `--rm` removes the container after exit; `-i` keeps stdin open.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import DockerProvider
+
+docker = DockerProvider()
+
+# "install" pulls the image and writes a wrapper script
+# The image ref is expected as the install arg — the default is "<bin_name>:latest"
+alpine = docker.load_or_install('alpine')
+print(alpine.abspath)    # Path('/home/user/.cache/abx-pkg/docker/bin/alpine')
+print(alpine.version)    # SemVer('latest') -- or a real version if tag is semver
+
+# Execute the container
+alpine.exec(cmd=['echo', 'hello from docker'])
+
+# Uninstall removes the wrapper and the local Docker image
+docker.uninstall('alpine')
+```
+
+## Specifying an image reference
+
+Image refs are passed via `install_args` overrides. The default handler appends `:latest`:
+
+```python
+def default_install_args_handler(self, bin_name: BinName, **context) -> InstallArgs:
+    return [f"{bin_name}:latest"]
+```
+
+To pin a specific image or use a different registry, provide an override:
+
+```python
+from abx_pkg import DockerProvider
+
+docker = DockerProvider(
+    overrides={
+        'yt-dlp': {
+            'install_args': ['ghcr.io/nicholasgasior/yt-dlp:2024.04.09'],
+        },
+    }
+)
+
+ytdlp = docker.load_or_install('yt-dlp')
+print(ytdlp.version)   # SemVer('2024.4.9') -- parsed from the image tag
+```
+
+## Generated wrapper script
+
+For an image ref like `ghcr.io/nicholasgasior/yt-dlp:2024.04.09`, `DockerProvider` writes a script to `{docker_shim_dir}/yt-dlp` with the following content:
+
+```bash
+#!/usr/bin/env sh
+set -eu
+workdir="${PWD:-$(pwd)}"
+exec "/usr/local/bin/docker" run --rm -i --user "$(id -u):$(id -g)" -v "$workdir:$workdir" -w "$workdir" "ghcr.io/nicholasgasior/yt-dlp:2024.04.09" "$@"
+```
+
+The wrapper mounts the current working directory into the container and runs as the current user, so the containerised tool can read and write files in place.
+
+## Version detection
+
+Version is read from the metadata JSON file written alongside each wrapper script. The tag portion of the image ref is parsed by `SemVer.parse(tag)`. Tags that are not semver-formatted (e.g. `latest`) will not produce a valid version.
+
+## Metadata storage
+
+For each installed binary, `DockerProvider` writes a JSON file to `{docker_shim_dir}/../metadata/{bin_name}.json`:
+
+```json
+{
+  "image": "ghcr.io/nicholasgasior/yt-dlp:2024.04.09",
+  "tag": "2024.04.09"
+}
+```
+
+This metadata is used by `default_version_handler` and `default_uninstall_handler`.
+
+## Overrides pattern
+
+```python
+from abx_pkg import DockerProvider
+
+docker = DockerProvider(
+    docker_run_args=['--rm', '-i', '--network=host'],  # add extra docker run flags
+    overrides={
+        'chromium': {
+            'install_args': ['browserless/chromium:latest'],
+        },
+    }
+)
+
+chromium = docker.load_or_install('chromium')
+```
+
+<Warning>
+  Docker images can be large. `load_or_install` will run `docker pull` if the image is not already cached locally, which may take significant time and bandwidth.
+</Warning>

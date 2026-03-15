@@ -1,0 +1,112 @@
+---
+title: "GemProvider"
+description: "Install Ruby gems using the gem command-line tool."
+---
+
+`GemProvider` wraps the `gem` CLI to install, update, and remove Ruby gems. Gems are installed into a configurable `gem_home` directory and their executables are written to a `gem_bindir`.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | Limited |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'gem'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'gem'">
+  The RubyGems binary. Must be present in `$PATH`.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="DEFAULT_ENV_PATH">
+  Initialised from the process `$PATH`. On startup the provider appends `gem_bindir` (or the computed default) if it is not already present.
+</ParamField>
+
+<ParamField path="gem_home" type="Optional[Path]" default="$GEM_HOME or ~/.local/share/gem">
+  Directory where gems are installed (`--install-dir`). Resolved from the `GEM_HOME` environment variable, falling back to `~/.local/share/gem`.
+</ParamField>
+
+<ParamField path="gem_bindir" type="Optional[Path]" default="{gem_home}/bin">
+  Directory where gem executables are placed (`--bindir`). Defaults to `{gem_home}/bin`.
+</ParamField>
+
+<ParamField path="gem_install_args" type="List[str]" default="['--no-document']">
+  Extra flags appended to `gem install`. `--no-document` skips RI and RDoc generation.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import GemProvider
+
+gem = GemProvider()
+
+# Install a gem
+bundler = gem.load_or_install('bundler')
+print(bundler.abspath)   # Path('/home/user/.local/share/gem/bin/bundler')
+print(bundler.version)
+
+# Update
+gem.update('bundler')
+
+# Uninstall
+gem.uninstall('bundler')
+```
+
+## Custom gem home
+
+```python
+from pathlib import Path
+from abx_pkg import GemProvider
+
+gem = GemProvider(
+    gem_home=Path('/opt/myapp/gems'),
+    gem_bindir=Path('/opt/myapp/gems/bin'),
+)
+
+bundler = gem.load_or_install('bundler')
+print(bundler.abspath)   # Path('/opt/myapp/gems/bin/bundler')
+```
+
+## Install behaviour
+
+The install command issued is:
+
+```bash
+gem install --install-dir <gem_home> --bindir <gem_bindir> --no-document <packages>
+```
+
+Updates use `gem update` with the same `--install-dir`/`--bindir` arguments. Uninstalls use:
+
+```bash
+gem uninstall --all --executables --ignore-dependencies --force \
+  --install-dir <gem_home> --bindir <gem_bindir> <packages>
+```
+
+After uninstall, the provider also explicitly removes the binary file from `gem_bindir` to handle any stale symlinks.
+
+## Overrides pattern
+
+```python
+from abx_pkg import GemProvider
+
+gem = GemProvider(
+    overrides={
+        'sass': {
+            # the gem name differs from the binary name
+            'install_args': ['sass-embedded'],
+        },
+    }
+)
+
+sass = gem.load_or_install('sass')
+```
+
+<Tip>
+  If you have multiple Ruby versions installed, point `INSTALLER_BIN` to the specific `gem` binary you want to use, or set `gem_home` and `gem_bindir` to an isolated directory to avoid conflicts.
+</Tip>

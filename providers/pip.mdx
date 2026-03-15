@@ -1,0 +1,131 @@
+---
+title: "PipProvider"
+description: "Install Python packages from PyPI using pip, with optional virtual environment support."
+---
+
+`PipProvider` wraps `pip` (or `pipx`) to install Python packages. It supports both global system installations and isolated virtual environments via `pip_venv`.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | Yes |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'pip'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'pip'">
+  The pip binary to use. Set to `'pipx'` to use pipx instead.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="''">
+  Initially empty. Auto-populated at initialisation by scanning site-packages directories, the user site-packages path, `sysconfig` scripts path, and all `python`/`python3` binaries found in `$PATH`.
+</ParamField>
+
+<ParamField path="pip_venv" type="Optional[Path]" default="None">
+  Path to a virtual environment. When set, all installs target this venv and `PATH` is restricted to `{pip_venv}/bin`. Set to `None` to use the global system Python.
+</ParamField>
+
+<ParamField path="pip_install_args" type="List[str]" default="['--no-input', '--disable-pip-version-check', '--quiet']">
+  Extra arguments appended to every `pip install` invocation.
+</ParamField>
+
+<ParamField path="cache_dir" type="Path" default="user cache path or system tmp">
+  Directory used for pip's download cache. Resolved at startup using `platformdirs.user_cache_path`.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import PipProvider
+
+pip = PipProvider()
+
+# Install a package globally
+ytdlp = pip.load_or_install('yt-dlp')
+print(ytdlp.abspath)   # Path('/usr/local/bin/yt-dlp')
+print(ytdlp.version)   # SemVer('2024.4.9')
+
+# Update
+ytdlp = pip.update('yt-dlp')
+
+# Uninstall
+pip.uninstall('yt-dlp')
+```
+
+## Virtual environment usage
+
+```python
+from pathlib import Path
+from abx_pkg import PipProvider
+
+pip = PipProvider(pip_venv=Path('/opt/myapp/venv'))
+
+# The venv is created automatically on first install
+django = pip.load_or_install('django')
+print(django.abspath)   # Path('/opt/myapp/venv/bin/django-admin')
+```
+
+When `pip_venv` is set:
+- The venv is created with `venv.create(...)` if it does not yet exist.
+- `pip` and `setuptools` are upgraded inside the venv immediately after creation.
+- `PATH` is restricted to `{pip_venv}/bin`.
+- `INSTALLER_BIN_ABSPATH` resolves to `{pip_venv}/bin/pip`.
+
+## Version and path detection
+
+`PipProvider` first attempts the standard `--version`/`-version`/`-v` flags. If those fail it falls back to `pip show <package>` and parses the `Version:` line:
+
+```
+Name: yt-dlp
+Version: 1.3.0
+Location: /usr/lib/python3.11/site-packages
+```
+
+Similarly, abspath detection falls back to computing the bin directory from the `Location:` field returned by `pip show`.
+
+## Customising abspath resolution
+
+You can replace the abspath handler entirely using overrides. The README demonstrates using Python's `inspect` module:
+
+```python
+import inspect
+from abx_pkg import PipProvider
+
+pip = PipProvider(
+    overrides={
+        '*': {
+            'abspath': lambda self, bin_name, **context: inspect.getfile(bin_name),
+        },
+    }
+)
+
+django_bin = pip.load_or_install('django')
+print(django_bin.abspath)   # Path('/usr/lib/python3.10/site-packages/django/__init__.py')
+```
+
+## Overrides pattern
+
+```python
+from abx_pkg import PipProvider
+
+pip = PipProvider(
+    overrides={
+        'yt-dlp': {
+            # install extra optional dependencies
+            'install_args': ['yt-dlp[default,curl-cffi]'],
+        },
+    }
+)
+
+ytdlp = pip.load_or_install('yt-dlp')
+```
+
+<Note>
+  When running as root, `PipProvider` detects and preserves the owning user of the venv directory so pip does not write files owned by root into a user-owned venv.
+</Note>

@@ -1,0 +1,136 @@
+---
+title: "NixProvider"
+description: "Install packages from nixpkgs using the Nix package manager with profile-based isolation."
+---
+
+`NixProvider` wraps the `nix profile install` command to install packages from the Nix package registry. Packages are installed into a per-user Nix profile, keeping them isolated from the rest of the system.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | No |
+
+<Note>
+  Nix must be installed separately. The provider looks for the `nix` binary in `/nix/var/nix/profiles/default/bin` as well as the standard `$PATH`.
+</Note>
+
+## Key fields
+
+<ParamField path="name" type="str" default="'nix'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'nix'">
+  The Nix CLI binary.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="''">
+  Initially empty. On startup the provider appends `{nix_profile}/bin` to `PATH`.
+</ParamField>
+
+<ParamField path="nix_profile" type="Path" default="$ABX_PKG_NIX_PROFILE or ~/.nix-profile">
+  The Nix profile directory used for all `nix profile` operations. Override the default via the `ABX_PKG_NIX_PROFILE` environment variable.
+</ParamField>
+
+<ParamField path="nix_state_dir" type="Optional[Path]" default="None">
+  When set, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are pointed here for every `nix` subprocess invocation.
+</ParamField>
+
+<ParamField path="nix_install_args" type="List[str]" default="['--extra-experimental-features', 'nix-command', '--extra-experimental-features', 'flakes']">
+  Extra flags prepended to all `nix profile` commands. Required on most Nix installations to enable the `nix-command` and `flakes` experimental features.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import NixProvider
+
+nix = NixProvider()
+
+# Install a package from nixpkgs ("nixpkgs#<name>" is added automatically)
+ffmpeg = nix.load_or_install('ffmpeg')
+print(ffmpeg.abspath)
+print(ffmpeg.version)
+
+# Update a package element in the profile
+nix.update('ffmpeg')
+
+# Uninstall
+nix.uninstall('ffmpeg')
+```
+
+## Install args default
+
+`NixProvider` overrides `default_install_args_handler` to prefix the binary name with `nixpkgs#`:
+
+```python
+def default_install_args_handler(self, bin_name: BinName, **context) -> InstallArgs:
+    return [f"nixpkgs#{bin_name}"]
+```
+
+So `nix.install('ffmpeg')` runs:
+
+```bash
+nix profile install \
+  --extra-experimental-features nix-command \
+  --extra-experimental-features flakes \
+  --profile ~/.nix-profile \
+  nixpkgs#ffmpeg
+```
+
+Supply a flake reference via `install_args` to install from a specific source:
+
+```python
+nix = NixProvider(
+    overrides={
+        'ffmpeg': {'install_args': ['nixpkgs/nixos-24.05#ffmpeg']},
+    }
+)
+```
+
+## Update and uninstall behaviour
+
+Updates use `nix profile upgrade --profile <profile> <element>` and uninstalls use `nix profile remove --profile <profile> <element>`. The profile element name is derived from the install target by stripping any `#` and `^` separators.
+
+After uninstall the provider recreates `{nix_profile}/bin` as an empty directory so subsequent `is_valid` checks remain consistent.
+
+## Isolated profile
+
+To keep Nix packages isolated to a specific directory:
+
+```python
+from pathlib import Path
+from abx_pkg import NixProvider
+
+nix = NixProvider(
+    nix_profile=Path('/opt/myapp/nix-profile'),
+    nix_state_dir=Path('/opt/myapp/nix-state'),
+)
+
+ffmpeg = nix.load_or_install('ffmpeg')
+print(ffmpeg.abspath)   # Path('/opt/myapp/nix-profile/bin/ffmpeg')
+```
+
+## Overrides pattern
+
+```python
+from abx_pkg import NixProvider
+
+nix = NixProvider(
+    overrides={
+        'ffmpeg': {
+            # install from a specific nixpkgs channel
+            'install_args': ['nixpkgs/nixos-24.05#ffmpeg-full'],
+        },
+    }
+)
+
+ffmpeg = nix.load_or_install('ffmpeg')
+```
+
+<Tip>
+  If the `nix` binary is in `/nix/var/nix/profiles/default/bin` but not on `$PATH`, `NixProvider` will still find it automatically — no extra configuration is needed.
+</Tip>

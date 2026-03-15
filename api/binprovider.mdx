@@ -1,0 +1,358 @@
+---
+title: "BinProvider"
+description: "Full API reference for the BinProvider base class and the built-in EnvProvider — the foundation for all package manager integrations in abx-pkg."
+---
+
+`BinProvider` is the abstract base class for all package manager integrations. Subclass it to implement a custom provider, or use one of the built-in providers (`EnvProvider`, `AptProvider`, `BrewProvider`, etc.).
+
+All `BinProvider` instances are pydantic `BaseModel` subclasses with `ConfigDict(extra='forbid', validate_assignment=False)`.
+
+```python
+from abx_pkg import EnvProvider, Binary
+
+env = EnvProvider()
+binary = env.load('curl')
+print(binary.abspath)   # Path('/usr/bin/curl')
+print(binary.version)   # SemVer(7, 81, 0)
+```
+
+## Fields
+
+<ParamField path="name" type="BinProviderName" required>
+  Unique identifier for the provider. Must be 2–15 characters, start with a letter, and contain only `a-Z0-9_`.
+
+  Examples: `'env'`, `'apt'`, `'brew'`, `'pip'`, `'npm'`.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr">
+  Colon-separated list of directories to search for binaries. Defaults to the directory containing the current Python executable.
+
+  ```python
+  AptProvider(PATH='/usr/bin:/bin')
+  ```
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName">
+  The name of the underlying package manager binary (e.g. `'apt-get'`, `'brew'`, `'pip'`). Defaults to `'env'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN_ABSPATH" type="Optional[HostBinPath]">
+  Computed absolute path to `INSTALLER_BIN`. Resolved from `PATH` and cached after the first lookup. Returns `None` if the installer binary is not found.
+</ParamField>
+
+<ParamField path="overrides" type="BinProviderOverrides">
+  Per-binary handler overrides. Maps `BinName` (or `'*'` for a global default) to a `HandlerDict`.
+
+  Each handler dict can contain any of: `abspath`, `version`, `install_args`, `packages`, `install`, `update`, `uninstall`.
+
+  Handler values can be:
+  - A callable: `lambda: '/usr/bin/wget'`
+  - A string reference to a method on `self`: `'self.default_install_handler'`
+  - A literal value: `'/usr/bin/wget'` or `['wget']`
+
+  ```python
+  class MyProvider(BinProvider):
+      name = 'mypkg'
+      overrides = {
+          '*': {
+              'install': 'self.default_install_handler',
+          },
+          'wget': {
+              'install_args': ['wget', '--no-check-certificate'],
+          },
+      }
+  ```
+</ParamField>
+
+<ParamField path="euid" type="Optional[int]">
+  Override the effective user ID used when running the installer binary. When `None` (default), the UID is auto-detected from the installer binary's owner.
+</ParamField>
+
+## Computed fields
+
+<ResponseField name="INSTALLER_BIN_ABSPATH" type="Optional[HostBinPath]">
+  Absolute path to the installer binary, resolved from `PATH`. Returns `None` if not found.
+</ResponseField>
+
+<ResponseField name="is_valid" type="bool">
+  `True` if `INSTALLER_BIN_ABSPATH` is found and resolvable.
+</ResponseField>
+
+## Public methods
+
+### `load()`
+
+```python
+@final
+def load(
+    self,
+    bin_name: BinName,
+    quiet: bool = True,
+    nocache: bool = False,
+) -> ShallowBinary | None
+```
+
+Looks up the binary's abspath and version using the provider's handlers. Returns a populated `ShallowBinary` on success, or `None` if the binary is not found.
+
+<ParamField path="bin_name" type="BinName" required>
+  The name of the binary to look up (e.g. `'curl'`, `'node'`).
+</ParamField>
+
+<ParamField path="quiet" type="bool">
+  Suppress exceptions when the binary is not found. Defaults to `True`.
+</ParamField>
+
+<ParamField path="nocache" type="bool">
+  Bypass cached results and force a fresh lookup. Defaults to `False`.
+</ParamField>
+
+---
+
+### `install()`
+
+```python
+@final
+def install(
+    self,
+    bin_name: BinName,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> ShallowBinary | None
+```
+
+Runs the provider's install handler for the binary. Returns a `ShallowBinary` on success, or `None` on failure.
+
+---
+
+### `update()`
+
+```python
+@final
+def update(
+    self,
+    bin_name: BinName,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> ShallowBinary | None
+```
+
+Runs the provider's update handler. Invalidates the cache for `bin_name` before re-resolving abspath and version.
+
+---
+
+### `uninstall()`
+
+```python
+@final
+def uninstall(
+    self,
+    bin_name: BinName,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> bool
+```
+
+Runs the provider's uninstall handler. Returns `True` if the uninstall succeeded (or if in dry-run mode), `False` otherwise.
+
+---
+
+### `load_or_install()`
+
+```python
+@final
+def load_or_install(
+    self,
+    bin_name: BinName,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> ShallowBinary | None
+```
+
+Calls `load()` first; if the binary is not found, calls `install()`. Returns the loaded or newly installed `ShallowBinary`, or `None`.
+
+---
+
+### `get_abspath()`
+
+```python
+@final
+def get_abspath(
+    self,
+    bin_name: BinName,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> HostBinPath | None
+```
+
+Resolves the absolute path of the binary using the `abspath` handler. Results are cached per-provider per-binary.
+
+---
+
+### `get_abspaths()`
+
+```python
+@final
+def get_abspaths(
+    self,
+    bin_name: BinName,
+    nocache: bool = False,
+) -> List[HostBinPath]
+```
+
+Returns all absolute paths for `bin_name` found in the provider's `PATH`. Results are cached.
+
+---
+
+### `get_version()`
+
+```python
+@final
+def get_version(
+    self,
+    bin_name: BinName,
+    abspath: Optional[HostBinPath] = None,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> SemVer | None
+```
+
+Runs the `version` handler to detect the installed version. The default handler tries `--version`, `-version`, and `-v` in order.
+
+---
+
+### `get_sha256()`
+
+```python
+@final
+def get_sha256(
+    self,
+    bin_name: BinName,
+    abspath: Optional[HostBinPath] = None,
+    nocache: bool = False,
+) -> Sha256 | None
+```
+
+Computes the SHA-256 hash of the binary file at `abspath`. Returns `None` if the binary is not found or not readable.
+
+---
+
+### `get_install_args()`
+
+```python
+@final
+def get_install_args(
+    self,
+    bin_name: BinName,
+    quiet: bool = False,
+    nocache: bool = False,
+) -> InstallArgs
+```
+
+Runs the `install_args` handler to get the package arguments for installation. The default handler returns `[bin_name]`.
+
+---
+
+### `exec()`
+
+```python
+def exec(
+    self,
+    bin_name: BinName | HostBinPath,
+    cmd: Iterable[str | Path | int | float | bool] = (),
+    cwd: Path | str = '.',
+    quiet: bool = False,
+    **kwargs,
+) -> subprocess.CompletedProcess
+```
+
+Executes a command using this provider, running as `EUID`. Handles privilege dropping and environment variable setup (`HOME`, `USER`, `LOGNAME`, `PWD`).
+
+<Note>
+  In dry-run mode (`_dry_run=True`), `exec()` skips execution and returns an empty `CompletedProcess` with return code `0`.
+</Note>
+
+## Override hooks
+
+Subclass `BinProvider` and override these methods to customize behavior for your package manager.
+
+| Method | Handler key | Default behavior |
+|---|---|---|
+| `default_abspath_handler(bin_name, **ctx)` | `abspath` | `shutil.which(bin_name, path=self.PATH)` |
+| `default_version_handler(bin_name, abspath, **ctx)` | `version` | Run `--version`, `-version`, `-v` and parse with `SemVer.parse()` |
+| `default_install_args_handler(bin_name, **ctx)` | `install_args` | `[bin_name]` |
+| `default_install_handler(bin_name, install_args, **ctx)` | `install` | No-op message (must override) |
+| `default_update_handler(bin_name, install_args, **ctx)` | `update` | No-op message (must override) |
+| `default_uninstall_handler(bin_name, install_args, **ctx)` | `uninstall` | Returns `False` (must override) |
+
+All return values can be a callable, a string reference like `'self.my_method'`, or a literal value. Handler resolution is done at call time via `_get_handler_for_action()`.
+
+You can also override per-binary behavior using the `overrides` field on `BinProvider` (keyed by `BinName`) or on `Binary` (keyed by `BinProviderName`).
+
+## `EnvProvider`
+
+`EnvProvider` is the built-in read-only provider that searches for binaries already present in the system `$PATH`. It does not install, update, or uninstall anything.
+
+```python
+from abx_pkg import EnvProvider
+
+env = EnvProvider()
+binary = env.load('curl')
+print(binary.abspath)   # Path('/usr/bin/curl')
+```
+
+### Fields
+
+<ParamField path="name" type="BinProviderName">
+  Fixed to `'env'`.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName">
+  Fixed to `'which'`.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr">
+  Defaults to `DEFAULT_ENV_PATH` — the current process `$PATH` with the Python binary directory prepended.
+</ParamField>
+
+### Behavior
+
+`EnvProvider` overrides the `install`, `update`, and `uninstall` handlers with no-ops:
+
+- `install_noop` — returns a message that `env` is read-only.
+- `update_noop` — returns a message that `env` is read-only.
+- `uninstall_noop` — returns `False`.
+
+It also provides a built-in override for the `python` binary that returns the current interpreter's `sys.executable` path and `sys.version_info` version directly, bypassing `PATH` lookup.
+
+## Custom provider example
+
+```python
+from abx_pkg import BinProvider, BinProviderName, BinName, InstallArgs
+from typing import Optional
+import subprocess
+
+class CargoProvider(BinProvider):
+    name: BinProviderName = 'cargo'
+    INSTALLER_BIN: BinName = 'cargo'
+
+    def default_install_args_handler(
+        self, bin_name: BinName, **ctx
+    ) -> InstallArgs:
+        return ['cargo', 'install', bin_name]
+
+    def default_install_handler(
+        self,
+        bin_name: BinName,
+        install_args: Optional[InstallArgs] = None,
+        **ctx,
+    ) -> str:
+        install_args = install_args or self.get_install_args(bin_name)
+        proc = self.exec(
+            bin_name=self.INSTALLER_BIN_ABSPATH,
+            cmd=install_args[1:],
+            timeout=self._install_timeout,
+        )
+        if proc.returncode != 0:
+            raise Exception(f'cargo install failed: {proc.stderr}')
+        return proc.stdout
+```

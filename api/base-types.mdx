@@ -1,0 +1,265 @@
+---
+title: "Base Types"
+description: "API reference for all primitive types, annotated validators, helper functions, and global constants in abx_pkg.base_types."
+---
+
+`abx_pkg.base_types` defines the foundational annotated types used throughout `abx-pkg`. All types are built with `pydantic`'s `Annotated` + `AfterValidator` / `BeforeValidator` pattern, so they validate automatically when used in pydantic models.
+
+```python
+from abx_pkg.base_types import (
+    BinName, BinProviderName, PATHStr, BinDirPath,
+    HostBinPath, HostExistsPath, InstallArgs, Sha256,
+    bin_name, bin_abspath, bin_abspaths,
+    OPERATING_SYSTEM, DEFAULT_PATH, DEFAULT_ENV_PATH, PYTHON_BIN_DIR,
+)
+```
+
+## Types
+
+### `BinName`
+
+```python
+BinName = Annotated[str, AfterValidator(bin_name)]
+```
+
+A validated binary name string. The validator (`bin_name()`) normalizes and validates the input:
+
+- Strips version specifiers: `yt-dlp==2024.05.09` → `yt-dlp`
+- Strips version ranges: `pkg^2.2.3` → `pkg`
+- Resolves scoped names: `@postlight/parser@^2.2.3` → `@postlight/parser`
+- Extracts filename from paths: `/usr/bin/wget` → `wget`
+
+**Constraints:** 1–63 characters, must start with a letter or `@`, may contain `a-Z0-9-_.@/` and spaces.
+
+```python
+from pydantic import TypeAdapter
+from abx_pkg.base_types import BinName
+
+ta = TypeAdapter(BinName)
+ta.validate_python('wget')                  # 'wget'
+ta.validate_python('/usr/bin/wget')         # 'wget'
+ta.validate_python('@postlight/parser')     # '@postlight/parser'
+ta.validate_python('yt-dlp==2024.05.09')   # 'yt-dlp'
+```
+
+---
+
+### `BinProviderName`
+
+```python
+BinProviderName = Annotated[str, AfterValidator(validate_binprovider_name)]
+```
+
+A validated provider identifier. Must be 2–15 characters, start with a letter, and contain only `a-Z0-9_`.
+
+In practice this is one of `'env'`, `'pip'`, `'apt'`, `'brew'`, `'npm'`, `'cargo'`, `'gem'`, `'go'`, `'nix'`, `'docker'`, but any conforming string is valid (users can create custom providers).
+
+```python
+ta = TypeAdapter(BinProviderName)
+ta.validate_python('apt')     # 'apt'
+ta.validate_python('brew')    # 'brew'
+ta.validate_python('my_pkg')  # 'my_pkg'
+```
+
+---
+
+### `PATHStr`
+
+```python
+PATHStr = Annotated[str, BeforeValidator(validate_PATH)]
+```
+
+A colon-separated string of directory paths, equivalent to the Unix `$PATH` variable. The validator accepts either a colon-delimited string or a `List[str]` and joins them.
+
+```python
+ta = TypeAdapter(PATHStr)
+ta.validate_python('/usr/bin:/bin')                    # '/usr/bin:/bin'
+ta.validate_python(['/usr/bin', '/bin'])               # '/usr/bin:/bin'
+ta.validate_python('/opt/homebrew/bin:/usr/local/bin') # '/opt/homebrew/bin:/usr/local/bin'
+```
+
+---
+
+### `BinDirPath`
+
+```python
+BinDirPath = Annotated[Path, AfterValidator(validate_bin_dir)]
+```
+
+An absolute path to a directory. The validator expands `~` and resolves the path to an absolute form. The directory must exist and be readable (`os.access(path, os.R_OK)`).
+
+---
+
+### `HostExistsPath`
+
+```python
+HostExistsPath = Annotated[Path, AfterValidator(path_is_file)]
+```
+
+An absolute path to an existing, readable file on the host. The validator asserts `os.path.isfile(path)` and `os.access(path, os.R_OK)`.
+
+---
+
+### `HostBinPath`
+
+```python
+HostBinPath = Annotated[HostExistsPath, AfterValidator(path_is_abspath)]
+```
+
+An absolute path to an existing file, expanded to its canonical absolute form. Symlinks are accepted (not resolved). The path must be readable.
+
+This is the primary type for `Binary.loaded_abspath` and related fields. Note: executability is not required — scripts (`.py`, `.js`, `.sh`) are also valid.
+
+---
+
+### `InstallArgs`
+
+```python
+InstallArgs = Annotated[
+    Tuple[str, ...] | List[str],
+    AfterValidator(is_valid_install_args),
+]
+```
+
+A non-empty sequence of strings representing package manager arguments. The validator normalizes a bare `str` to `[str]` and converts the result to a `tuple`.
+
+```python
+ta = TypeAdapter(InstallArgs)
+ta.validate_python(['yt-dlp'])          # ('yt-dlp',)
+ta.validate_python('yt-dlp')           # ('yt-dlp',)
+ta.validate_python(['curl', 'wget'])    # ('curl', 'wget')
+```
+
+---
+
+### `Sha256`
+
+```python
+Sha256 = Annotated[str, AfterValidator(is_valid_sha256)]
+```
+
+A SHA-256 hex digest string. Must be exactly 64 alphanumeric characters, or the special sentinel value `'unknown'`.
+
+```python
+ta = TypeAdapter(Sha256)
+ta.validate_python('unknown')    # 'unknown'
+ta.validate_python('a' * 64)    # 'a' * 64
+```
+
+## Helper functions
+
+### `bin_name()`
+
+```python
+def bin_name(bin_path_or_name: str | Path) -> str
+```
+
+Normalizes and validates a binary name or path, returning the bare binary name.
+
+```python
+bin_name('wget')                       # 'wget'
+bin_name('/usr/bin/wget')              # 'wget'
+bin_name('~/bin/wget')                 # 'wget'
+bin_name('@postlight/parser')          # '@postlight/parser'
+bin_name('@postlight/parser@2.2.3')    # '@postlight/parser'
+bin_name('yt-dlp==2024.05.09')        # 'yt-dlp'
+bin_name('postlight/parser^2.2.3')    # 'postlight/parser'
+```
+
+This function is used as the `AfterValidator` for `BinName`.
+
+---
+
+### `bin_abspath()`
+
+```python
+def bin_abspath(
+    bin_path_or_name: str | BinName | Path,
+    PATH: PATHStr | None = None,
+) -> HostBinPath | None
+```
+
+Resolves the absolute path of a binary by searching `PATH` (defaults to `os.environ['PATH']`).
+
+- If `bin_path_or_name` starts with `/`, resolves it directly.
+- Otherwise, uses `shutil.which()` first, then walks `PATH` manually for scripts not found by `which`.
+
+Returns `None` if the binary is not found or is outside the given `PATH`.
+
+```python
+from abx_pkg.base_types import bin_abspath
+
+bin_abspath('curl')                          # Path('/usr/bin/curl')
+bin_abspath('curl', PATH='/usr/bin:/bin')    # Path('/usr/bin/curl')
+bin_abspath('notfound')                      # None
+```
+
+---
+
+### `bin_abspaths()`
+
+```python
+def bin_abspaths(
+    bin_path_or_name: BinName | Path,
+    PATH: PATHStr | None = None,
+) -> List[HostBinPath]
+```
+
+Returns all absolute paths for a binary found across all directories in `PATH`. Useful when a binary may be installed in multiple locations.
+
+```python
+from abx_pkg.base_types import bin_abspaths
+
+bin_abspaths('python3')  # [Path('/usr/bin/python3'), Path('/usr/local/bin/python3')]
+```
+
+---
+
+### `func_takes_args_or_kwargs()`
+
+```python
+def func_takes_args_or_kwargs(lambda_func: Callable[..., Any]) -> bool
+```
+
+Returns `True` if a callable accepts any positional or keyword arguments. Used internally by `BinProvider` to decide whether to pass `bin_name` and context kwargs when calling override handlers.
+
+```python
+from abx_pkg.base_types import func_takes_args_or_kwargs
+
+func_takes_args_or_kwargs(lambda: '/usr/bin/curl')      # False — argless
+func_takes_args_or_kwargs(lambda bin_name: bin_name)    # True — takes args
+```
+
+## Global constants
+
+<ResponseField name="OPERATING_SYSTEM" type="str">
+  The current OS, lowercase. Equivalent to `platform.system().lower()`.
+
+  Examples: `'linux'`, `'darwin'`, `'windows'`.
+
+  ```python
+  from abx_pkg import OPERATING_SYSTEM
+  print(OPERATING_SYSTEM)  # 'linux'
+  ```
+</ResponseField>
+
+<ResponseField name="DEFAULT_PATH" type="str">
+  A conservative fallback `$PATH` string covering common binary locations on Linux and macOS:
+
+  ```
+  /home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  ```
+</ResponseField>
+
+<ResponseField name="DEFAULT_ENV_PATH" type="str">
+  The `$PATH` from the current process environment (`os.environ.get('PATH', DEFAULT_PATH)`), with `PYTHON_BIN_DIR` prepended if it is not already present.
+</ResponseField>
+
+<ResponseField name="PYTHON_BIN_DIR" type="str">
+  The directory containing the current Python interpreter executable. Equivalent to `str(Path(sys.executable).parent)`.
+
+  ```python
+  from abx_pkg import PYTHON_BIN_DIR
+  print(PYTHON_BIN_DIR)  # '/usr/local/bin'
+  ```
+</ResponseField>

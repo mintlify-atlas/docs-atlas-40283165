@@ -1,0 +1,236 @@
+---
+title: "Overrides"
+description: "Overrides let you customize per-binary, per-provider behavior: which packages to install, where to find the binary, and how to parse its version."
+---
+
+The override system is how you customize what a `BinProvider` does for a specific binary. You can override:
+
+- **`install_args`** — the package name(s) passed to the installer
+- **`abspath`** — how the binary's path is resolved
+- **`version`** — how the binary's version is parsed
+- **`install`** / **`update`** / **`uninstall`** — the full action handlers
+
+## Two override scopes
+
+There are two types of override dicts, depending on where they're applied:
+
+| Type | Where | Key structure |
+|---|---|---|
+| `BinaryOverrides` | On a `Binary` | `{provider_name: HandlerDict}` |
+| `BinProviderOverrides` | On a `BinProvider` | `{bin_name or '*': HandlerDict}` |
+
+```python
+# from abx_pkg/binprovider.py
+# Binary.overrides maps BinProviderName -> HandlerDict
+BinaryOverrides = Dict[BinProviderName, HandlerDict]
+
+# BinProvider.overrides maps BinName (or '*' wildcard) -> HandlerDict
+BinProviderOverrides = Dict[BinName | Literal['*'], HandlerDict]
+```
+
+## HandlerDict keys
+
+Each override entry (`HandlerDict`) can define any of these keys:
+
+```python
+# from abx_pkg/binprovider.py
+class HandlerDict(TypedDict, total=False):
+    abspath: AbspathHandlerValue
+    version: VersionHandlerValue
+    install_args: InstallArgsHandlerValue
+    packages: InstallArgsHandlerValue     # alias for install_args
+    install: InstallHandlerValue
+    update: ActionHandlerValue
+    uninstall: ActionHandlerValue
+```
+
+## Three ways to set a handler value
+
+Every handler value can be one of three forms:
+
+### 1. Literal value
+
+The simplest form — a static value returned as-is.
+
+```python
+overrides = {
+    'pip': {
+        'install_args': ['yt-dlp[default,curl-cffi]'],  # literal list of packages
+    },
+}
+```
+
+### 2. Callable (lambda or function)
+
+A callable with no arguments, or one that accepts `(binprovider, bin_name, **context)`.
+
+```python
+overrides = {
+    'apt': {
+        # pure callable — no arguments
+        'install_args': lambda: ['yt-dlp', 'ffmpeg'],
+    },
+    'env': {
+        # callable that performs a runtime lookup
+        'abspath': lambda: os.which('podman') or os.which('docker') or os.which('docker-ce'),
+    },
+}
+```
+
+### 3. String method reference
+
+A dotted string `'self.<method_name>'` where `self` refers to the `BinProvider` instance. This lets you call a method defined on your custom provider subclass.
+
+```python
+overrides = {
+    'brew': {
+        'install_args': 'self.get_macos_packages',  # calls self.get_macos_packages(bin_name)
+    },
+}
+```
+
+```python
+# from abx_pkg/base_types.py — validation for method references
+def is_name_of_method_on_self(method_name: str) -> str:
+    assert method_name.startswith('self.') and method_name.replace('.', '').replace('_', '').isalnum()
+    return method_name
+```
+
+## ProviderLookupDict
+
+`ProviderLookupDict` is the type used for the value in `BinaryOverrides`:
+
+```python
+from abx_pkg import Binary, BinProviderName, ProviderLookupDict
+```
+
+In practice it's equivalent to `HandlerDict` — a dict with optional keys `abspath`, `version`, `install_args`, `install`, `update`, `uninstall`.
+
+## Overrides on Binary
+
+Set `overrides` on a `Binary` to customize behavior per provider.
+
+### YtdlpBinary — customizing install args
+
+```python
+from abx_pkg import Binary, BinProviderName, BinName, ProviderLookupDict
+from abx_pkg import EnvProvider, PipProvider, AptProvider
+
+class CustomBrewProvider(BrewProvider):
+    name: str = 'custom_brew'
+
+    def get_macos_packages(self, bin_name: str, **context) -> list[str]:
+        extra_packages_lookup_table = json.load(Path('macos_packages.json'))
+        return extra_packages_lookup_table.get(platform.machine(), [bin_name])
+
+
+class YtdlpBinary(Binary):
+    name: BinName = 'ytdlp'
+    description: str = 'YT-DLP (Replacement for YouTube-DL) Media Downloader'
+
+    binproviders_supported: list = [EnvProvider(), PipProvider(), AptProvider(), CustomBrewProvider()]
+
+    overrides: dict[BinProviderName, ProviderLookupDict] = {
+        # literal value: pass specific pip extras when installing via pip
+        'pip':  {'install_args': ['yt-dlp[default,curl-cffi]']},
+        # callable: compute package list at install time
+        'apt':  {'install_args': lambda: ['yt-dlp', 'ffmpeg']},
+        # string reference: call a method on the BinProvider (CustomBrewProvider) itself
+        'brew': {'install_args': 'self.get_macos_packages'},
+    }
+
+ytdlp = YtdlpBinary().load_or_install()
+print(ytdlp.binprovider)   # CustomBrewProvider() or PipProvider() etc.
+print(ytdlp.abspath)       # Path('/opt/homebrew/bin/yt-dlp')
+print(ytdlp.version)       # SemVer('2024.4.9')
+print(ytdlp.is_valid)      # True
+```
+
+### DockerBinary — customizing abspath resolution
+
+```python
+from abx_pkg import Binary, BinProviderName, BinName, ProviderLookupDict
+from abx_pkg import EnvProvider, AptProvider
+
+class DockerBinary(Binary):
+    name: BinName = 'docker'
+
+    binproviders_supported: list = [EnvProvider(), AptProvider()]
+
+    overrides: dict[BinProviderName, ProviderLookupDict] = {
+        'env': {
+            # prefer podman if installed, fall back to docker variants
+            'abspath': lambda: os.which('podman') or os.which('docker') or os.which('docker-ce'),
+        },
+        'apt': {
+            # choose the right package name based on CPU architecture
+            'install_args': {
+                'amd64':  ['docker'],
+                'armv7l': ['docker-ce'],
+                'arm64':  ['docker-ce'],
+            }.get(platform.machine(), 'docker'),
+        },
+    }
+
+docker = DockerBinary().load_or_install()
+print(docker.binprovider)   # EnvProvider()
+print(docker.abspath)       # Path('/usr/local/bin/podman')
+print(docker.version)       # SemVer('6.0.2')
+print(docker.is_valid)      # True
+```
+
+## Overrides on BinProvider
+
+You can also attach overrides directly to a `BinProvider` instance. These apply to any binary loaded through that provider.
+
+```python
+from abx_pkg import PipProvider
+import inspect
+
+pip = PipProvider(
+    abspath_handler={
+        # '*' wildcard applies to all binaries loaded through this provider
+        '*': lambda self, bin_name, **context: inspect.getfile(bin_name)
+    },
+)
+django_bin = pip.load_or_install('django')
+print(django_bin.abspath)  # Path('/usr/lib/python3.10/site-packages/django/__init__.py')
+```
+
+## Override resolution order
+
+When `abx-pkg` looks up a handler for an action, it checks in this order:
+
+1. **Binary-specific override** for this `bin_name` in the provider's `overrides` dict
+2. **Wildcard override** (`'*'`) in the provider's `overrides` dict
+3. **Default handler** built into the provider (e.g. `default_install_handler`)
+
+```python
+# from abx_pkg/binprovider.py — _get_handler_for_action()
+for overrides_for_bin in (self.overrides.get(bin_name, {}), self.overrides.get('*', {})):
+    for handler_key in self._get_handler_keys(handler_type):
+        handler = overrides_for_bin.get(handler_key)
+        if handler:
+            break
+    if handler:
+        break
+```
+
+## Runtime kwarg overrides
+
+You can pass ad-hoc overrides at call time using `**extra_overrides` on any Binary lifecycle method:
+
+```python
+# Force the binary to load from a specific path
+custom_docker = DockerBinary(abspath='~/custom/bin/podman').load()
+print(custom_docker.abspath)   # Path('/Users/example/custom/bin/podman')
+print(custom_docker.version)   # SemVer('5.0.2')
+```
+
+<Tip>
+  Overrides are merged when a `Binary` is loaded — overrides defined on the `Binary` take precedence over overrides defined on the `BinProvider`, which take precedence over the provider's defaults.
+</Tip>
+
+<Warning>
+  String method references (`'self.method_name'`) must begin with `'self.'` and contain only alphanumerics and underscores. They are validated at assignment time.
+</Warning>

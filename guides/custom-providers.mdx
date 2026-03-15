@@ -1,0 +1,197 @@
+---
+title: "Creating Custom Providers"
+description: "Subclass BinProvider to teach abx-pkg how to install packages with any package manager."
+---
+
+The built-in providers (`AptProvider`, `BrewProvider`, `PipProvider`, `NpmProvider`, etc.) cover the most common package managers, but you can support any installer by subclassing `BinProvider` and implementing a small set of hookable methods.
+
+## The CargoProvider Example
+
+The following complete example adds support for Cargo, Rust's package manager. It shows every hookable method and how they fit together:
+
+```python
+import os
+import sys
+from pathlib import Path
+from subprocess import run, PIPE
+
+from abx_pkg import BinProvider, BinProviderName, BinName, SemVer
+
+class CargoProvider(BinProvider):
+    name: BinProviderName = 'cargo'
+
+    def on_setup_paths(self):
+        if '~/.cargo/bin' not in sys.path:
+            sys.path.append('~/.cargo/bin')
+
+    def on_install(self, bin_name: BinName, **context):
+        install_args = self.on_get_install_args(bin_name)
+        installer_process = run(['cargo', 'install', *install_args.split(' ')], capture_output=True, text=True)
+        assert installer_process.returncode == 0
+
+    def on_get_install_args(self, bin_name: BinName, **context):
+        # optionally remap bin_names to strings passed to installer
+        # e.g. 'yt-dlp' -> ['yt-dlp', 'ffmpeg', 'libcffi', 'libaac']
+        return [bin_name]
+
+    def on_get_abspath(self, bin_name: BinName, **context) -> Path | None:
+        self.on_setup_paths()
+        return Path(os.which(bin_name))
+
+    def on_get_version(self, bin_name: BinName, **context) -> SemVer | None:
+        self.on_setup_paths()
+        return SemVer(run([bin_name, '--version'], stdout=PIPE).stdout.decode())
+
+cargo = CargoProvider()
+rg = cargo.install(bin_name='ripgrep')
+print(rg.binprovider)   # CargoProvider()
+print(rg.version)       # SemVer(14, 1, 0)
+```
+
+## Implementation Walkthrough
+
+<Steps>
+  <Step title="Declare the provider name and inherit from BinProvider">
+    Give your provider a unique `name`. This string is used as the key in `Binary.overrides` dictionaries and appears in log output.
+
+    ```python
+    from abx_pkg import BinProvider, BinProviderName
+
+    class CargoProvider(BinProvider):
+        name: BinProviderName = 'cargo'
+    ```
+
+    You can also set `INSTALLER_BIN` (the package manager executable) and `PATH` (where installed binaries land):
+
+    ```python
+    class CargoProvider(BinProvider):
+        name: BinProviderName = 'cargo'
+        INSTALLER_BIN: str = 'cargo'          # defaults to 'env'
+        PATH: str = os.path.expanduser('~/.cargo/bin')
+    ```
+  </Step>
+
+  <Step title="Implement on_setup_paths">
+    Called before any abspath or version lookup. Use it to ensure the provider's bin directory is visible to `os.which` and `sys.path`.
+
+    ```python
+    def on_setup_paths(self):
+        if '~/.cargo/bin' not in sys.path:
+            sys.path.append('~/.cargo/bin')
+    ```
+  </Step>
+
+  <Step title="Implement on_get_install_args">
+    Returns the list of package names (or arguments) to pass to the installer for a given `bin_name`. This is where you can remap binary names to the actual package that provides them.
+
+    ```python
+    def on_get_install_args(self, bin_name: BinName, **context):
+        # simple 1:1 mapping
+        return [bin_name]
+
+        # or a more complex lookup:
+        # package_map = {'ripgrep': ['ripgrep'], 'rg': ['ripgrep']}
+        # return package_map.get(bin_name, [bin_name])
+    ```
+  </Step>
+
+  <Step title="Implement on_install">
+    Performs the actual installation. Raise an exception on failure so `abx-pkg` knows to try the next provider.
+
+    ```python
+    def on_install(self, bin_name: BinName, **context):
+        install_args = self.on_get_install_args(bin_name)
+        installer_process = run(
+            ['cargo', 'install', *install_args],
+            capture_output=True,
+            text=True,
+        )
+        assert installer_process.returncode == 0
+    ```
+
+    <Tip>
+    `on_update` and `on_uninstall` follow the same pattern. If you don't implement them, the default handlers return a no-op string, which is fine for providers that don't support those operations.
+    </Tip>
+  </Step>
+
+  <Step title="Implement on_get_abspath">
+    Returns the absolute path of the installed binary. Called after installation and again on every `load()`. Return `None` if the binary cannot be found.
+
+    ```python
+    def on_get_abspath(self, bin_name: BinName, **context) -> Path | None:
+        self.on_setup_paths()
+        return Path(os.which(bin_name))
+    ```
+  </Step>
+
+  <Step title="Implement on_get_version">
+    Returns a `SemVer` parsed from the binary's version output. `SemVer.parse()` handles most common version string formats automatically.
+
+    ```python
+    from subprocess import run, PIPE
+    from abx_pkg import SemVer
+
+    def on_get_version(self, bin_name: BinName, **context) -> SemVer | None:
+        self.on_setup_paths()
+        return SemVer(run([bin_name, '--version'], stdout=PIPE).stdout.decode())
+    ```
+  </Step>
+
+  <Step title="Add the custom provider to a Binary">
+    Pass an instance of your custom provider in the `binproviders` list of any `Binary`. Ordering controls priority—earlier providers are tried first.
+
+    ```python
+    from abx_pkg import Binary, EnvProvider
+
+    cargo = CargoProvider()
+    env   = EnvProvider()
+
+    ripgrep = Binary(
+        name='rg',
+        binproviders=[env, cargo],   # prefer existing install, fall back to cargo
+    )
+    ripgrep = ripgrep.load_or_install()
+    print(ripgrep.binprovider)   # CargoProvider() (if not already in $PATH)
+    print(ripgrep.version)       # SemVer(14, 1, 0)
+    ```
+  </Step>
+</Steps>
+
+## Hookable Methods Reference
+
+| Method | Signature | Purpose |
+|---|---|---|
+| `on_setup_paths` | `(self) -> None` | Mutate `sys.path` / env before lookups |
+| `on_get_install_args` | `(self, bin_name, **ctx) -> list[str]` | Map a binary name to installer package args |
+| `on_install` | `(self, bin_name, **ctx) -> str \| None` | Run the installation command |
+| `on_update` | `(self, bin_name, **ctx) -> str \| None` | Run the update command |
+| `on_uninstall` | `(self, bin_name, **ctx) -> bool` | Run the uninstall command |
+| `on_get_abspath` | `(self, bin_name, **ctx) -> Path \| None` | Resolve the installed binary's absolute path |
+| `on_get_version` | `(self, bin_name, **ctx) -> SemVer \| None` | Parse and return the installed version |
+
+<Note>
+You don't have to implement every method. The base `BinProvider` class provides defaults for all of them. Only override the methods that need custom behavior for your package manager.
+</Note>
+
+## Per-Binary Install Arg Overrides
+
+Instead of subclassing, you can customise install arguments per-binary using the `overrides` dict on `Binary`. This is useful when a single provider needs to install different packages for different binaries:
+
+```python
+from abx_pkg import Binary, BinProviderName, ProviderLookupDict, EnvProvider, PipProvider, AptProvider
+
+class YtdlpBinary(Binary):
+    name: str = 'yt-dlp'
+    description: str = 'YT-DLP (Replacement for YouTube-DL) Media Downloader'
+
+    binproviders_supported: list = [EnvProvider(), PipProvider(), AptProvider()]
+
+    overrides: dict[BinProviderName, ProviderLookupDict] = {
+        'pip': {'install_args': ['yt-dlp[default,curl-cffi]']},   # literal value
+        'apt': {'install_args': lambda: ['yt-dlp', 'ffmpeg']},    # callable
+    }
+
+ytdlp = YtdlpBinary().load_or_install()
+print(ytdlp.binprovider)   # PipProvider() or AptProvider() depending on what's available
+print(ytdlp.version)       # SemVer('2024.4.9')
+```

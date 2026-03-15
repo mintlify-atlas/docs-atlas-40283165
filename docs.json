@@ -1,122 +1,108 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "abx-pkg",
+  "theme": "palm",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#fbd342",
+    "light": "#3b73a4",
+    "dark": "#e4e3de"
   },
-  "favicon": "/favicon.svg",
+  "logo": {
+    "light": "https://media.brand.dev/4bc74007-f6b1-49ae-bb02-98086c2a01d2.svg",
+    "dark": "https://media.brand.dev/4bc74007-f6b1-49ae-bb02-98086c2a01d2.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/archivebox/abx-pkg"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/archivebox/abx-pkg"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
+            "pages": ["introduction", "installation", "quickstart"]
+          },
+          {
+            "group": "Core Concepts",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "concepts/binary",
+              "concepts/binprovider",
+              "concepts/semver",
+              "concepts/overrides"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Package Managers",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "providers/env",
+              "providers/apt",
+              "providers/brew",
+              "providers/pip",
+              "providers/npm",
+              "providers/cargo",
+              "providers/gem",
+              "providers/go-get",
+              "providers/nix",
+              "providers/docker"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Guides",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "guides/runtime-dependency-management",
+              "guides/custom-providers",
+              "guides/django-integration",
+              "guides/pyinfra-ansible"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Examples",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "examples/basic-usage",
+              "examples/advanced-binary",
+              "examples/django-models"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Core API",
             "pages": [
-              "api-reference/introduction"
+              "api/binary",
+              "api/binprovider",
+              "api/semver",
+              "api/base-types"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Providers",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api/providers/env-provider",
+              "api/providers/apt-provider",
+              "api/providers/brew-provider",
+              "api/providers/pip-provider",
+              "api/providers/npm-provider",
+              "api/providers/cargo-provider",
+              "api/providers/gem-provider",
+              "api/providers/go-get-provider",
+              "api/providers/nix-provider",
+              "api/providers/docker-provider"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

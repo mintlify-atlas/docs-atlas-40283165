@@ -1,0 +1,122 @@
+---
+title: "NpmProvider"
+description: "Install Node.js packages from the npm registry, globally or into a local prefix directory."
+---
+
+`NpmProvider` wraps the `npm` CLI to install, update, and remove Node.js packages. It supports both global installs and prefix-scoped installs via `npm_prefix`.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| Linux | Yes |
+| macOS | Yes |
+| Windows | Yes |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'npm'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'npm'">
+  The npm binary. Must be present in `$PATH`.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="''">
+  Initially empty. Auto-populated at initialisation from `npm prefix` (local), `npm prefix -g` (global), and any `node_modules/.bin` directories found walking up from the local prefix to `$HOME`.
+</ParamField>
+
+<ParamField path="npm_prefix" type="Optional[Path]" default="None">
+  When set, packages are installed into `{npm_prefix}/node_modules` and binaries are looked up in `{npm_prefix}/node_modules/.bin`. When `None`, installs use `--global`.
+</ParamField>
+
+<ParamField path="npm_install_args" type="List[str]" default="['--force', '--no-audit', '--no-fund', '--loglevel=error']">
+  Extra flags appended to every `npm install` and `npm update` call.
+</ParamField>
+
+<ParamField path="cache_dir" type="Path" default="user cache path or system tmp">
+  Directory passed to npm via `--cache=<dir>`.
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import NpmProvider
+
+npm = NpmProvider()
+
+# Install a package globally
+puppeteer = npm.load_or_install('puppeteer')
+print(puppeteer.abspath)
+print(puppeteer.version)
+
+# Update
+npm.update('puppeteer')
+
+# Uninstall
+npm.uninstall('puppeteer')
+```
+
+## Prefix-scoped install
+
+```python
+from pathlib import Path
+from abx_pkg import NpmProvider
+
+npm = NpmProvider(npm_prefix=Path('/opt/myapp/npm'))
+
+# node_modules/.bin is created automatically on first install
+parser = npm.load_or_install('@postlight/parser')
+print(parser.abspath)   # Path('/opt/myapp/npm/node_modules/.bin/mercury-parser')
+```
+
+## Install behaviour
+
+The install command issued is:
+
+```bash
+# global install
+npm install --force --no-audit --no-fund --loglevel=error --cache=<cache_dir> --global <packages>
+
+# prefix install
+npm install --force --no-audit --no-fund --loglevel=error --cache=<cache_dir> --prefix=<npm_prefix> <packages>
+```
+
+Updates use `npm update` with the same arguments. Uninstalls use `npm uninstall`.
+
+## Version and path detection
+
+For binary name resolution, `NpmProvider` first searches `self.PATH`. If that fails it calls `npm show --json <package>` and reads the `bin` map to find alternate binary names:
+
+```json
+{
+  "bin": {
+    "mercury-parser": "cli.js",
+    "postlight-parser": "cli.js"
+  }
+}
+```
+
+For version detection, it falls back to `npm list --depth=0 --json` and extracts the version from the `dependencies` map.
+
+## Overrides pattern
+
+```python
+from abx_pkg import NpmProvider
+
+npm = NpmProvider(
+    overrides={
+        'puppeteer': {
+            # pin to a specific version
+            'install_args': ['puppeteer@21.0.0'],
+        },
+    }
+)
+
+puppeteer = npm.load_or_install('puppeteer')
+```
+
+<Tip>
+  For scoped packages like `@postlight/parser`, pass the full scoped name as `bin_name`. The provider handles version extraction by stripping the version suffix from the scoped package name.
+</Tip>

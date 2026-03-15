@@ -1,0 +1,122 @@
+---
+title: "BrewProvider"
+description: "Install packages with Homebrew on macOS and Linux. Does not require sudo."
+---
+
+`BrewProvider` wraps the `brew` command-line tool to install, update, and remove packages. Homebrew works on both macOS and Linux and does not require root privileges.
+
+## Platform support
+
+| Platform | Supported |
+|---|---|
+| macOS (Apple Silicon) | Yes — default prefix `/opt/homebrew/bin` |
+| macOS (Intel) | Yes — default prefix `/usr/local/bin` |
+| Linux (Linuxbrew) | Yes — default prefix `/home/linuxbrew/.linuxbrew/bin` |
+| Windows | No |
+
+## Key fields
+
+<ParamField path="name" type="str" default="'brew'">
+  Provider identifier.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="str" default="'brew'">
+  The Homebrew binary. Searched in `PATH` on initialisation.
+</ParamField>
+
+<ParamField path="PATH" type="str" default="'/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin'">
+  All three standard Homebrew prefix paths are included by default. On initialisation the provider trims this to only paths that actually exist on the current host.
+</ParamField>
+
+<ParamField path="brew_prefix" type="Path">
+  Resolved Homebrew prefix directory. Auto-detected based on OS and architecture:
+  - Apple Silicon macOS: `/opt/homebrew`
+  - Intel macOS: `/usr/local`
+  - Linux: `/home/linuxbrew/.linuxbrew`
+</ParamField>
+
+## Basic usage
+
+```python
+from abx_pkg import BrewProvider
+
+brew = BrewProvider()
+
+# Install a formula
+wget = brew.load_or_install('wget')
+print(wget.abspath)   # Path('/opt/homebrew/bin/wget')
+print(wget.version)   # SemVer('1.21.4')
+
+# Update
+wget = brew.update('wget')
+
+# Uninstall
+brew.uninstall('wget')
+```
+
+## Install behaviour
+
+The install handler attempts three strategies in order:
+
+1. **pyinfra** — delegates to `operations.brew.packages` if available.
+2. **Ansible** — delegates to `community.general.homebrew` if available.
+3. **Direct shell** — calls `brew update` (rate-limited to once per day) then:
+
+```bash
+brew install <packages>
+```
+
+Updates call `brew upgrade <packages>` instead. Uninstalls call `brew uninstall <packages>`.
+
+## Version and path detection
+
+`BrewProvider` has enhanced version and abspath detection that handles Homebrew's Cellar layout:
+
+- Checks `{PATH}/opt/{bin_name}/bin/{bin_name}` for keg-only formulae (e.g. `curl`) that conflict with system binaries.
+- Checks all `{brew_prefix}/Cellar/{bin_name}/*/bin` directories.
+- Extracts version directly from the Cellar path when available: `/opt/homebrew/Cellar/curl/8.10.1/bin/curl` → `8.10.1`.
+- Falls back to `brew list --formulae <package>` then `brew info --quiet <package>`.
+
+<Tip>
+  Keg-only formulae like `curl` or `openssl` are installed in the Cellar but not symlinked into the main `bin` directory. `BrewProvider` handles this automatically.
+</Tip>
+
+## Overrides pattern
+
+```python
+import platform
+from abx_pkg import BrewProvider
+
+brew = BrewProvider(
+    overrides={
+        'yt-dlp': {
+            # map to a different formula name on Apple Silicon
+            'install_args': ['yt-dlp'] if platform.machine() == 'arm64' else ['yt-dlp'],
+        },
+    }
+)
+
+ytdlp = brew.load_or_install('yt-dlp')
+print(ytdlp.abspath)   # Path('/opt/homebrew/bin/yt-dlp')
+```
+
+You can also define custom formula lookup logic by subclassing:
+
+```python
+import json
+from pathlib import Path
+from abx_pkg import BrewProvider
+
+class CustomBrewProvider(BrewProvider):
+    name: str = 'custom_brew'
+
+    def get_macos_packages(self, bin_name: str, **context) -> list[str]:
+        lookup = json.loads(Path('macos_packages.json').read_text())
+        return lookup.get(bin_name, [bin_name])
+
+brew = CustomBrewProvider(
+    overrides={
+        'ffmpeg': {'install_args': 'self.get_macos_packages'},
+    }
+)
+```

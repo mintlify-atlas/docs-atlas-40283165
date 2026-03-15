@@ -1,0 +1,303 @@
+---
+title: "Binary"
+description: "Full API reference for the Binary class — a strongly-typed, pydantic-validated representation of a system binary with lifecycle methods for loading, installing, updating, and executing."
+---
+
+`Binary` is the central model in `abx-pkg`. It represents a named system binary (e.g. `curl`, `yt-dlp`) along with its supported package managers, loaded state, and version constraints.
+
+`Binary` extends `ShallowBinary` and uses `ConfigDict(extra='allow', validate_assignment=True)`, meaning you can store additional fields and all assignments are validated at runtime.
+
+```python
+from abx_pkg import Binary, EnvProvider, PipProvider, AptProvider
+
+curl = Binary(
+    name='curl',
+    description='Command-line tool for transferring data with URLs',
+    binproviders=[EnvProvider(), AptProvider()],
+    min_version='7.0.0',
+)
+
+curl = curl.load_or_install()
+print(curl.abspath)   # Path('/usr/bin/curl')
+print(curl.version)   # SemVer(7, 81, 0)
+print(curl.is_valid)  # True
+```
+
+## Fields
+
+<ParamField path="name" type="BinName" required>
+  The binary's canonical name. Must be 1–63 characters, starting with a letter or `@`, containing only `a-Z0-9-_.@/` and spaces.
+
+  ```python
+  Binary(name='yt-dlp')
+  Binary(name='@postlight/parser')
+  ```
+</ParamField>
+
+<ParamField path="description" type="str">
+  Human-readable description of the binary. Defaults to `''`; falls back to `name` when serialized via `ShallowBinary`.
+</ParamField>
+
+<ParamField path="binproviders_supported" type="List[BinProvider]">
+  Also accessible as **`binproviders`** (alias). The ordered list of `BinProvider` instances to try when loading or installing this binary. Defaults to `[EnvProvider()]`.
+
+  Providers are tried in order — the first one that successfully loads or installs the binary wins.
+
+  ```python
+  Binary(
+      name='wget',
+      binproviders=[EnvProvider(), AptProvider(), BrewProvider()],
+  )
+  ```
+</ParamField>
+
+<ParamField path="overrides" type="BinaryOverrides">
+  Per-provider handler overrides. Maps `BinProviderName` to a `HandlerDict` of callables or literal values for `abspath`, `version`, `install_args`, `install`, `update`, and `uninstall`.
+
+  ```python
+  Binary(
+      name='python',
+      overrides={
+          'pip': {
+              'abspath': lambda: '/usr/bin/python3',
+              'install_args': ['python3'],
+          }
+      }
+  )
+  ```
+</ParamField>
+
+<ParamField path="loaded_binprovider" type="Optional[BinProvider]">
+  Also accessible as **`binprovider`** (alias). The provider that successfully loaded or installed this binary. `None` until `load()` or `install()` is called.
+</ParamField>
+
+<ParamField path="loaded_abspath" type="Optional[HostBinPath]">
+  Also accessible as **`abspath`** (alias). The absolute path to the binary on disk. Validated to be an existing, readable file. `None` until loaded.
+</ParamField>
+
+<ParamField path="min_version" type="Optional[SemVer]">
+  Minimum acceptable version. If the detected version is lower, `is_valid` returns `False`.
+
+  ```python
+  Binary(name='node', min_version='18.0.0')
+  ```
+</ParamField>
+
+<ParamField path="loaded_version" type="Optional[SemVer]">
+  Also accessible as **`version`** (alias). The detected version of the loaded binary. `None` until loaded.
+</ParamField>
+
+<ParamField path="loaded_sha256" type="Optional[Sha256]">
+  Also accessible as **`sha256`** (alias). The SHA-256 hex digest of the binary file. `None` until loaded.
+</ParamField>
+
+## Computed fields
+
+These properties are computed from the loaded state and are read-only.
+
+<ResponseField name="bin_filename" type="BinName">
+  The filename component of the loaded binary path. For scripts, returns `name`; for executables, returns the filename from `loaded_abspath`.
+</ResponseField>
+
+<ResponseField name="is_valid" type="bool">
+  Returns `True` if all of the following are satisfied:
+  - `name` is set
+  - `loaded_abspath` is set
+  - `loaded_version` is set
+  - `is_executable` or `is_script` is `True`
+  - `loaded_version >= min_version` (if `min_version` is set)
+</ResponseField>
+
+<ResponseField name="is_executable" type="bool">
+  `True` if `loaded_abspath` exists and has the executable bit set (`os.access(path, os.X_OK)`).
+</ResponseField>
+
+<ResponseField name="is_script" type="bool">
+  `True` if `loaded_abspath` has a script extension: `.py`, `.js`, or `.sh`.
+</ResponseField>
+
+<ResponseField name="loaded_abspaths" type="Dict[BinProviderName, List[HostBinPath]]">
+  All known absolute paths for this binary, grouped by provider name. Scans the `PATH` of each supported provider.
+</ResponseField>
+
+<ResponseField name="loaded_bin_dirs" type="Dict[BinProviderName, PATHStr]">
+  The parent directories of all known binary paths, grouped by provider name. Colon-separated path strings per provider.
+</ResponseField>
+
+<ResponseField name="python_name" type="str">
+  The binary name with `-` and `.` replaced by `_`. Useful for use as a Python identifier (e.g. `yt-dlp` → `yt_dlp`).
+</ResponseField>
+
+## Methods
+
+### `load()`
+
+```python
+def load(
+    self,
+    binproviders: Optional[List[BinProviderName]] = None,
+    nocache: bool = False,
+    **extra_overrides,
+) -> Self
+```
+
+Attempts to find the binary using each configured provider in order. Returns a new `Binary` instance with `loaded_abspath`, `loaded_version`, `loaded_sha256`, and `loaded_binprovider` populated.
+
+If the binary is already valid (`is_valid` is `True`), returns `self` immediately without re-loading.
+
+<ParamField path="binproviders" type="Optional[List[BinProviderName]]">
+  Restrict loading to the named providers. Pass an empty list to skip loading entirely.
+</ParamField>
+
+<ParamField path="nocache" type="bool">
+  Bypass the per-provider result cache and force a fresh lookup. Defaults to `False`.
+</ParamField>
+
+Raises `Exception` if no provider could load the binary.
+
+---
+
+### `install()`
+
+```python
+def install(
+    self,
+    binproviders: Optional[List[BinProviderName]] = None,
+    **extra_overrides,
+) -> Self
+```
+
+Installs the binary using each configured provider in order, returning a loaded `Binary` on success.
+
+<ParamField path="binproviders" type="Optional[List[BinProviderName]]">
+  Restrict installation to the named providers. Pass an empty list to skip.
+</ParamField>
+
+Raises `Exception` if no provider could install the binary.
+
+---
+
+### `load_or_install()`
+
+```python
+def load_or_install(
+    self,
+    binproviders: Optional[List[BinProviderName]] = None,
+    nocache: bool = False,
+    **extra_overrides,
+) -> Self
+```
+
+Tries `load()` first; falls back to `install()` if the binary is not found. This is the most commonly used method.
+
+```python
+curl = Binary(name='curl').load_or_install()
+```
+
+---
+
+### `update()`
+
+```python
+def update(
+    self,
+    binproviders: Optional[List[BinProviderName]] = None,
+    **extra_overrides,
+) -> Self
+```
+
+Triggers the `update` handler on each configured provider. Returns a new `Binary` with refreshed state.
+
+Raises `Exception` if no provider could update the binary.
+
+---
+
+### `uninstall()`
+
+```python
+def uninstall(
+    self,
+    binproviders: Optional[List[BinProviderName]] = None,
+    **extra_overrides,
+) -> Self
+```
+
+Triggers the `uninstall` handler. Returns a new `Binary` with `loaded_abspath`, `loaded_version`, `loaded_sha256`, and `loaded_binprovider` cleared.
+
+Raises `Exception` if no provider could uninstall the binary.
+
+---
+
+### `exec()`
+
+```python
+def exec(
+    self,
+    bin_name: BinName | HostBinPath | None = None,
+    cmd: Iterable[str | Path | int | float | bool] = (),
+    cwd: str | Path = '.',
+    quiet: bool = False,
+    **kwargs,
+) -> subprocess.CompletedProcess
+```
+
+Runs the binary with the given arguments. Requires the binary to be loaded (`loaded_abspath` and `loaded_version` must be set).
+
+<ParamField path="cmd" type="Iterable[str | Path | int | float | bool]">
+  Arguments to pass after the binary path. All values are converted to strings.
+</ParamField>
+
+<ParamField path="cwd" type="str | Path">
+  Working directory for the subprocess. Defaults to `'.'`.
+</ParamField>
+
+<ParamField path="quiet" type="bool">
+  Suppress printing the command to stderr. Defaults to `False`.
+</ParamField>
+
+Additional `**kwargs` are forwarded to `subprocess.run()`.
+
+```python
+curl = Binary(name='curl').load()
+result = curl.exec(cmd=['https://example.com', '-o', '/tmp/out.html'])
+print(result.returncode)  # 0
+```
+
+## Usage example
+
+```python
+from abx_pkg import Binary, EnvProvider, AptProvider, PipProvider
+
+# Define a binary with multiple fallback providers
+yt_dlp = Binary(
+    name='yt-dlp',
+    description='YouTube video downloader',
+    binproviders=[EnvProvider(), PipProvider(), AptProvider()],
+    min_version='2024.1.0',
+    overrides={
+        'pip': {
+            'install_args': ['yt-dlp'],
+        }
+    }
+)
+
+# Load from environment or install automatically
+yt_dlp = yt_dlp.load_or_install()
+
+print(yt_dlp.name)             # 'yt-dlp'
+print(yt_dlp.abspath)          # Path('/usr/local/bin/yt-dlp')
+print(yt_dlp.version)          # SemVer(2024, 4, 9)
+print(yt_dlp.binprovider.name) # 'pip'
+print(yt_dlp.is_valid)         # True
+
+# Execute the binary
+result = yt_dlp.exec(cmd=['--version'])
+print(result.stdout)           # 'yt-dlp 2024.04.09'
+
+# Update to the latest version
+yt_dlp = yt_dlp.update()
+
+# Uninstall
+yt_dlp = yt_dlp.uninstall()
+print(yt_dlp.is_valid)         # False
+```

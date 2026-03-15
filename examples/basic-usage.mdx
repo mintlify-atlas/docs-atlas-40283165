@@ -1,0 +1,153 @@
+---
+title: "Basic Usage"
+description: "Common patterns for finding and installing binaries"
+---
+
+## Finding an existing binary
+
+The simplest use case is locating a binary that is already installed on the system. `EnvProvider` searches your `$PATH` at runtime.
+
+```python
+from abx_pkg import EnvProvider
+
+env = EnvProvider()
+bash = env.load(bin_name='bash')
+
+print(bash.abspath)    # Path('/opt/homebrew/bin/bash')
+print(bash.version)    # SemVer('5.2.26')
+bash.exec(['-c', 'echo hi'])  # hi
+```
+
+## Installing a binary
+
+Use a specific provider to install a package. Each provider maps to a package manager.
+
+<Tabs>
+  <Tab title="apt">
+```python
+from abx_pkg import AptProvider
+
+apt = AptProvider()
+curl = apt.install(bin_name='curl')
+
+print(curl.abspath)   # Path('/usr/bin/curl')
+print(curl.version)   # SemVer('8.4.0')
+print(curl.sha256)    # 9fd780521c97365f94c90724d80a889097ae1eeb2ffce67b87869cb7e79688ec
+curl.exec(['--version'])  # curl 7.81.0 (x86_64-pc-linux-gnu) libcurl/7.81.0 ...
+```
+  </Tab>
+  <Tab title="pip">
+```python
+import inspect
+from abx_pkg import PipProvider
+
+pip = PipProvider(
+    abspath_handler={'*': lambda self, bin_name, **context: inspect.getfile(bin_name)},
+)
+django_bin = pip.load_or_install('django')
+
+print(django_bin.abspath)   # Path('/usr/lib/python3.10/site-packages/django/__init__.py')
+print(django_bin.version)   # SemVer('5.0.2')
+```
+  </Tab>
+  <Tab title="npm">
+```python
+from abx_pkg import NpmProvider
+
+npm = NpmProvider()
+npm.install('puppeteer')
+```
+  </Tab>
+</Tabs>
+
+## Updating and uninstalling
+
+Providers support the full lifecycle: install, update, and uninstall.
+
+```python
+from abx_pkg import AptProvider
+
+apt = AptProvider()
+
+# Install
+curl = apt.install(bin_name='curl')
+assert curl.is_valid
+
+# Update to the latest version
+curl = apt.update(bin_name='curl')
+assert curl.is_valid
+
+# Uninstall
+assert apt.uninstall(bin_name='curl') is True
+```
+
+## Using load\_or\_install with multiple providers
+
+Pass a list of providers to `Binary` in priority order. `load_or_install()` tries each in sequence — first attempting to find an existing install, then falling back to installation.
+
+```python
+from abx_pkg import (
+    Binary,
+    AptProvider, BrewProvider, PipProvider, NpmProvider, EnvProvider,
+)
+
+apt, brew, pip, npm, env = (
+    AptProvider(),
+    BrewProvider(),
+    PipProvider(),
+    NpmProvider(),
+    EnvProvider(),
+)
+
+dependencies = [
+    Binary(name='curl',       binproviders=[env, apt, brew]),
+    Binary(name='wget',       binproviders=[env, apt, brew]),
+    Binary(name='yt-dlp',     binproviders=[env, pip, apt, brew]),
+    Binary(name='playwright', binproviders=[env, pip, npm]),
+    Binary(name='puppeteer',  binproviders=[env, npm]),
+]
+
+for binary in dependencies:
+    binary = binary.load_or_install()
+    print(binary.abspath, binary.version, binary.binprovider, binary.is_valid, binary.sha256)
+    # Path('/usr/bin/curl') SemVer('7.81.0') AptProvider() True abc134...
+```
+
+## Executing binaries
+
+Call `.exec()` on any loaded `Binary` or use the provider's `.exec()` directly.
+
+```python
+from abx_pkg import Binary
+
+curl = Binary(name='curl').load()
+
+# Pass arguments as a list
+result = curl.exec(cmd=['--version'])
+print(result.stdout)  # curl 7.81.0 (x86_64-apple-darwin23.0) libcurl/7.81.0 ...
+```
+
+## Accessing binary metadata
+
+A loaded `Binary` exposes structured metadata as typed fields.
+
+```python
+from abx_pkg import Binary
+
+ffmpeg = Binary(name='ffmpeg').load()
+
+print(ffmpeg.abspath)      # Path('/usr/bin/ffmpeg')
+print(ffmpeg.version)      # SemVer('3.3.0')
+print(ffmpeg.sha256)       # 46c3518cfa788090c42e379971485f56d007a6ce...
+print(ffmpeg.abspaths)     # all ffmpeg binaries found in $PATH across all providers
+print(ffmpeg.binprovider)  # AptProvider()
+print(ffmpeg.is_valid)     # True
+
+# Everything serializes to JSON-ready dicts
+print(ffmpeg.model_dump())         # dict with all fields
+print(ffmpeg.model_json_schema())  # OpenAPI-ready JSON schema
+```
+
+<Tip>
+`abspaths` returns every matching binary found across all configured providers' `PATH` values — useful for auditing when multiple versions are installed side-by-side.
+</Tip>

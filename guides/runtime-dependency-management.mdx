@@ -1,0 +1,150 @@
+---
+title: "Runtime Dependency Management"
+description: "Detect and install system binaries at startup when requirements.txt isn't enough."
+---
+
+## When `requirements.txt` Isn't Enough
+
+Python packages handle pure-Python dependencies well, but many applications depend on system binaries—`curl`, `ffmpeg`, `wget`, `playwright`—that live outside any Python package manager. `abx-pkg` fills that gap by providing a unified interface to detect, install, and manage those binaries at runtime across `apt`, `brew`, `pip`, `npm`, `cargo`, and more.
+
+Typical scenarios where you need runtime dependency management:
+
+- A web scraper that requires `chromium` or `playwright` installed by the OS package manager
+- A media processing service that needs `ffmpeg` from `apt` on Linux but `brew` on macOS
+- An MCP server whose tool dependencies must be auto-installed on first run
+- Any application that wants to degrade gracefully when a dependency is missing instead of crashing on import
+
+## Defining Dependencies with Fallback Providers
+
+Each `Binary` accepts an ordered list of `BinProvider` instances. At load time, providers are tried left-to-right; the first one that finds (or installs) the binary wins.
+
+```python
+from abx_pkg import (
+    Binary,
+    EnvProvider, AptProvider, BrewProvider,
+    PipProvider, NpmProvider,
+)
+
+apt, brew, pip, npm, env = (
+    AptProvider(),
+    BrewProvider(),
+    PipProvider(),
+    NpmProvider(),
+    EnvProvider(),
+)
+
+dependencies = [
+    Binary(name='curl',       binproviders=[env, apt, brew]),
+    Binary(name='wget',       binproviders=[env, apt, brew]),
+    Binary(name='yt-dlp',     binproviders=[env, pip, apt, brew]),
+    Binary(name='playwright', binproviders=[env, pip, npm]),
+    Binary(name='puppeteer',  binproviders=[env, npm]),
+]
+```
+
+Putting `EnvProvider()` first is a common pattern: it checks the user's existing `$PATH` before attempting any installation, keeping things fast when dependencies are already present.
+
+## The `load_or_install()` Loop
+
+Call `load_or_install()` on each `Binary` to detect an existing install or trigger installation through the first available provider:
+
+```python
+for binary in dependencies:
+    binary = binary.load_or_install()
+
+    print(binary.abspath, binary.version, binary.binprovider, binary.is_valid, binary.sha256)
+    # Path('/usr/bin/curl') SemVer('7.81.0') AptProvider() True abc134...
+
+    binary.exec(cmd=['--version'])   # curl 7.81.0 (x86_64-apple-darwin23.0) libcurl/7.81.0 ...
+```
+
+<Note>
+`load_or_install()` returns a **new** `Binary` instance with `abspath`, `version`, `binprovider`, and `sha256` populated. The original object is not mutated—always capture the return value.
+</Note>
+
+## Handling Missing Dependencies Gracefully
+
+Use `is_valid` to check whether a binary was successfully resolved before trying to use it. A `Binary` is considered valid when it has a non-empty `name`, a reachable `abspath`, a parsed `version`, and the file is executable (or a script).
+
+```python
+for binary in dependencies:
+    try:
+        binary = binary.load_or_install()
+    except Exception as err:
+        print(f'[!] Could not find or install {binary.name}: {err}')
+        continue
+
+    if not binary.is_valid:
+        print(f'[!] {binary.name} loaded but is not valid (missing abspath or version)')
+        continue
+
+    print(f'[+] {binary.name} ready at {binary.abspath} ({binary.version})')
+    binary.exec(cmd=['--version'])
+```
+
+You can also set a `min_version` on a `Binary` to enforce a version floor—`is_valid` returns `False` if the detected version is below the minimum:
+
+```python
+from abx_pkg import Binary, EnvProvider, AptProvider, SemVer
+
+curl = Binary(
+    name='curl',
+    min_version=SemVer('7.80.0'),
+    binproviders=[EnvProvider(), AptProvider()],
+)
+curl = curl.load_or_install()
+print(curl.is_valid)   # False if installed curl < 7.80.0
+```
+
+## Serializing Binary State
+
+Because `Binary` is built on pydantic v2, every instance can be serialized to a JSON-ready dict or inspected via OpenAPI-compatible JSON Schema—useful for logging, caching, or passing state between processes.
+
+```python
+from abx_pkg import Binary, EnvProvider
+
+ffmpeg = Binary(name='ffmpeg').load()
+
+print(ffmpeg)                       # name=ffmpeg abspath=/usr/bin/ffmpeg version=3.3.0 is_valid=True binprovider=apt ...
+print(ffmpeg.abspaths)              # show all the ffmpeg binaries found in $PATH
+print(ffmpeg.model_dump())          # ... everything can also be dumped/loaded as json-ready dict
+print(ffmpeg.model_json_schema())   # ... OpenAPI-ready JSON schema showing all available fields
+```
+
+The `model_dump()` output is fully round-trippable:
+
+```python
+state = ffmpeg.model_dump()
+restored = Binary(**state)
+assert restored.abspath == ffmpeg.abspath
+assert restored.version == ffmpeg.version
+```
+
+## Defining Binaries as Reusable Classes
+
+For larger projects, define each binary as a subclass of `Binary`. This makes the type available for annotations and keeps provider configuration co-located with the binary it describes:
+
+```python
+from pydantic import InstanceOf
+from abx_pkg import Binary, BinProvider, BrewProvider, EnvProvider
+
+class CurlBinary(Binary):
+    name: str = 'curl'
+    binproviders: list[InstanceOf[BinProvider]] = [BrewProvider(), EnvProvider()]
+
+curl = CurlBinary().install()
+assert isinstance(curl, CurlBinary)                                  # CurlBinary is a unique type you can use in annotations
+print(curl.abspath, curl.version, curl.binprovider, curl.is_valid)   # Path('/opt/homebrew/bin/curl') SemVer('8.4.0') BrewProvider() True
+curl.exec(cmd=['--version'])                                         # curl 8.4.0 (x86_64-apple-darwin23.0) libcurl/8.4.0 ...
+```
+
+## Binary Lifecycle Methods
+
+| Method | Returns | Description |
+|---|---|---|
+| `load()` | `Binary` | Find an existing install without installing |
+| `install()` | `Binary` | Install using the first available provider |
+| `update()` | `Binary` | Update to the latest version |
+| `uninstall()` | `Binary` | Remove; clears `abspath`/`version`/`sha256` |
+| `load_or_install()` | `Binary` | Find existing install, or install if missing |
+| `exec(cmd=[...])` | `CompletedProcess` | Run the binary with the given arguments |

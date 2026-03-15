@@ -1,0 +1,257 @@
+---
+title: "BinProvider"
+description: "A BinProvider is an abstraction over a package manager. It defines how to find, install, update, and uninstall binaries on the current system."
+---
+
+A `BinProvider` wraps a single package manager — like `apt`, `brew`, or `pip` — and exposes a unified interface for all install-related operations. `abx-pkg` ships with built-in providers for all major package managers, and you can subclass `BinProvider` to implement your own.
+
+## Built-in providers
+
+| Class | Provider name | Platform |
+|---|---|---|
+| `EnvProvider` | `env` | Linux / macOS / Windows |
+| `AptProvider` | `apt` | Ubuntu / Debian |
+| `BrewProvider` | `brew` | macOS / Linux |
+| `PipProvider` | `pip` | Linux / macOS / Windows |
+| `NpmProvider` | `npm` | Linux / macOS / Windows |
+| `CargoProvider` | `cargo` | Linux / macOS |
+| `GemProvider` | `gem` | Linux / macOS |
+| `GoGetProvider` | `go_get` | Linux / macOS |
+| `NixProvider` | `nix` | Linux / macOS |
+| `DockerProvider` | `docker` | Linux / macOS |
+
+```python
+from abx_pkg import (
+    EnvProvider, AptProvider, BrewProvider, PipProvider, NpmProvider,
+    CargoProvider, GemProvider, GoGetProvider, NixProvider, DockerProvider,
+)
+
+apt, brew, pip, npm = AptProvider(), BrewProvider(), PipProvider(), NpmProvider()
+```
+
+<Note>
+  `EnvProvider` is read-only — it finds binaries already present in your `$PATH` but never installs, updates, or removes anything.
+</Note>
+
+## Key fields
+
+<ParamField path="name" type="BinProviderName" required>
+  Short identifier for this provider (e.g. `'apt'`, `'brew'`, `'pip'`). Between 2 and 15 alphanumeric characters plus underscores, starting with a letter.
+</ParamField>
+
+<ParamField path="PATH" type="PATHStr">
+  Colon-separated list of directories where this provider stores binaries. Defaults to the directory containing the current Python executable.
+
+  ```python
+  brew = BrewProvider()
+  print(brew.PATH)  # '/opt/homebrew/bin:/usr/local/bin:...'
+  ```
+</ParamField>
+
+<ParamField path="INSTALLER_BIN" type="BinName" default="'env'">
+  Name of the underlying package manager binary (e.g. `'apt-get'`, `'brew'`, `'pip'`). Used to locate and execute the installer.
+</ParamField>
+
+<ParamField path="INSTALLER_BIN_ABSPATH" type="Path | None">
+  Computed absolute path to `INSTALLER_BIN` on the current host. Returns `None` if the installer is not available. When this is `None`, the provider's `is_valid` is `False`.
+
+  ```python
+  brew = BrewProvider()
+  print(brew.INSTALLER_BIN_ABSPATH)  # Path('/opt/homebrew/bin/brew') or None
+  print(brew.is_valid)               # True if brew is installed
+  ```
+</ParamField>
+
+<ParamField path="overrides" type="BinProviderOverrides">
+  Per-binary overrides for this provider. Maps binary names (or `'*'` for all binaries) to `HandlerDict` values. See [Overrides](/concepts/overrides).
+</ParamField>
+
+<ParamField path="euid" type="int | None" default="None">
+  Override the effective user ID used when running install commands. When `None`, `abx-pkg` auto-detects the correct UID (e.g. the owner of the homebrew binary).
+</ParamField>
+
+## Interface methods
+
+### load()
+
+Looks for an existing installation of `bin_name`. Returns a `ShallowBinary` with `abspath`, `version`, and `sha256` populated, or `None` if not found.
+
+```python
+env = EnvProvider()
+bash = env.load(bin_name='bash')
+print(bash.abspath)   # Path('/opt/homebrew/bin/bash')
+print(bash.version)   # SemVer('5.2.26')
+bash.exec(['-c', 'echo hi'])  # hi
+```
+
+### install()
+
+Installs a package and returns a `ShallowBinary`, or `None` on failure.
+
+```python
+apt = AptProvider()
+curl = apt.install(bin_name='curl')
+print(curl.abspath)   # Path('/usr/bin/curl')
+print(curl.version)   # SemVer('8.4.0')
+print(curl.sha256)    # 9fd780521c...
+```
+
+### update()
+
+Updates the named package and returns a fresh `ShallowBinary`.
+
+```python
+curl = apt.update(bin_name='curl')
+assert curl.is_valid
+```
+
+### uninstall()
+
+Removes a package. Returns `True` when the provider action succeeded.
+
+```python
+assert apt.uninstall(bin_name='curl') is True
+```
+
+### load_or_install()
+
+Attempts `load()` first; falls back to `install()` if the binary is not found.
+
+```python
+django_bin = PipProvider().load_or_install('django')
+print(django_bin.version)  # SemVer('5.0.2')
+```
+
+## Getter methods
+
+These methods perform targeted lookups without running a full `load()` cycle.
+
+### get_abspath()
+
+```python
+apt = AptProvider()
+print(apt.get_abspath('curl'))  # Path('/usr/bin/curl')
+```
+
+### get_abspaths()
+
+Returns all matching paths for the binary found in the provider's `PATH`.
+
+```python
+print(apt.get_abspaths('curl'))  # [Path('/usr/bin/curl')]
+```
+
+### get_version()
+
+```python
+print(apt.get_version('curl'))  # SemVer('8.4.0')
+```
+
+### get_sha256()
+
+```python
+print(apt.get_sha256('curl'))  # '9fd780521c97365f94c90724d80a889097ae1eeb2ffce67b87869cb7e79688ec'
+```
+
+### get_install_args()
+
+Returns the list of package names to pass to the installer (after applying any overrides).
+
+```python
+print(apt.get_install_args('curl'))  # ('curl',)
+```
+
+## Caching
+
+All getter methods (`get_abspath`, `get_version`, `get_sha256`, `get_install_args`, `get_abspaths`) cache their results on the provider instance. Pass `nocache=True` to bypass the cache:
+
+```python
+apt.get_version('curl', nocache=True)  # forces fresh lookup
+```
+
+After `update()` or `uninstall()`, the cache is automatically invalidated for that binary.
+
+## Executing binaries
+
+Providers also expose an `exec()` method for running commands through the provider's binary directory:
+
+```python
+apt = AptProvider()
+result = apt.exec(bin_name='curl', cmd=['--version'])
+print(result.stdout)  # curl 7.81.0 ...
+```
+
+## Subclassing BinProvider
+
+You can implement a custom package manager by subclassing `BinProvider` and overriding the `on_*` hook methods:
+
+```python
+from subprocess import run, PIPE
+from abx_pkg import BinProvider, BinProviderName, BinName, SemVer
+
+class CargoProvider(BinProvider):
+    name: BinProviderName = 'cargo'
+
+    def on_setup_paths(self):
+        if '~/.cargo/bin' not in sys.path:
+            sys.path.append('~/.cargo/bin')
+
+    def on_install(self, bin_name: BinName, **context):
+        install_args = self.on_get_install_args(bin_name)
+        installer_process = run(
+            ['cargo', 'install', *install_args.split(' ')],
+            capture_output=True, text=True,
+        )
+        assert installer_process.returncode == 0
+
+    def on_get_install_args(self, bin_name: BinName, **context):
+        return [bin_name]
+
+    def on_get_abspath(self, bin_name: BinName, **context):
+        self.on_setup_paths()
+        return Path(os.which(bin_name))
+
+    def on_get_version(self, bin_name: BinName, **context):
+        self.on_setup_paths()
+        return SemVer(run([bin_name, '--version'], stdout=PIPE).stdout.decode())
+
+cargo = CargoProvider()
+rg = cargo.install(bin_name='ripgrep')
+print(rg.binprovider)   # CargoProvider()
+print(rg.version)       # SemVer(14, 1, 0)
+```
+
+## on_* hook reference
+
+These are the methods to override in a `BinProvider` subclass. The public calling API (`install`, `load`, `get_version`, etc.) remains `@final` and should not be overridden.
+
+| Hook method | Called by | Purpose |
+|---|---|---|
+| `on_install(bin_name, **ctx)` | `install()` | Run the installer command |
+| `on_get_version(bin_name, **ctx)` | `get_version()` | Return the installed version |
+| `on_get_abspath(bin_name, **ctx)` | `get_abspath()` | Return the binary's absolute path |
+| `on_get_install_args(bin_name, **ctx)` | `get_install_args()` | Return install args list |
+| `on_setup_paths()` | `install()`, `load()` | Mutate `sys.path` or `$PATH` before lookups |
+
+<Note>
+  In `abx-pkg`, the hook system works through the `overrides` dict rather than method overriding directly. The `on_*` method names shown above are the string keys used in `DEFAULT_OVERRIDES` (`'self.default_install_handler'` etc.). When you subclass, override the method directly or use the `overrides` dict — both approaches work.
+</Note>
+
+## Customizing a provider at instantiation
+
+You can pass overrides when creating a provider instance:
+
+```python
+from abx_pkg import PipProvider
+import inspect
+
+pip = PipProvider(
+    abspath_handler={'*': lambda self, bin_name, **ctx: inspect.getfile(bin_name)},
+)
+django_bin = pip.load_or_install('django')
+print(django_bin.abspath)  # Path('/usr/lib/python3.10/site-packages/django/__init__.py')
+```
+
+<Tip>
+  See [Overrides](/concepts/overrides) for the full reference on customizing provider behavior per binary.
+</Tip>
