@@ -1,0 +1,134 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "abx-pkg",
+  "projectDescription": "A strongly-typed Python library for managing system dependencies at runtime using package managers like apt, brew, pip, npm, cargo, and more.",
+  "theme": "palm",
+  "primaryColor": "#fbd342",
+  "lightColor": "#3b73a4",
+  "darkColor": "#e4e3de",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "installation", "quickstart"]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/binary",
+              "concepts/binprovider",
+              "concepts/semver",
+              "concepts/overrides"
+            ]
+          },
+          {
+            "group": "Package Managers",
+            "pages": [
+              "providers/env",
+              "providers/apt",
+              "providers/brew",
+              "providers/pip",
+              "providers/npm",
+              "providers/cargo",
+              "providers/gem",
+              "providers/go-get",
+              "providers/nix",
+              "providers/docker"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/runtime-dependency-management",
+              "guides/custom-providers",
+              "guides/django-integration",
+              "guides/pyinfra-ansible"
+            ]
+          },
+          {
+            "group": "Examples",
+            "pages": [
+              "examples/basic-usage",
+              "examples/advanced-binary",
+              "examples/django-models"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core API",
+            "pages": [
+              "api/binary",
+              "api/binprovider",
+              "api/semver",
+              "api/base-types"
+            ]
+          },
+          {
+            "group": "Providers",
+            "pages": [
+              "api/providers/env-provider",
+              "api/providers/apt-provider",
+              "api/providers/brew-provider",
+              "api/providers/pip-provider",
+              "api/providers/npm-provider",
+              "api/providers/cargo-provider",
+              "api/providers/gem-provider",
+              "api/providers/go-get-provider",
+              "api/providers/nix-provider",
+              "api/providers/docker-provider"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Unified Python API for 10+ package managers (apt, brew, pip, npm, cargo, gem, nix, docker, and more)",
+    "Strongly-typed with Pydantic v2 for validation, serialization, and JSON schema generation",
+    "Runtime dependency detection and installation without manual shell scripting",
+    "Customizable override system per binary per provider (install args, abspath, version)",
+    "Django integration with model fields, admin views, and OpenAPI-ready JSON schemas",
+    "Support for pyinfra and ansible as driver backends for package management",
+    "SemVer parsing and comparison from any version string format",
+    "Cross-platform: Linux (apt/brew/pip/npm/cargo) and macOS (brew/pip/npm/cargo)"
+  ],
+  "publicApiSurface": [
+    "Binary",
+    "BinProvider",
+    "SemVer",
+    "ShallowBinary",
+    "EnvProvider",
+    "AptProvider",
+    "BrewProvider",
+    "PipProvider",
+    "NpmProvider",
+    "CargoProvider",
+    "GemProvider",
+    "GoGetProvider",
+    "NixProvider",
+    "DockerProvider",
+    "AnsibleProvider",
+    "PyinfraProvider",
+    "BinName",
+    "BinProviderName",
+    "InstallArgs",
+    "PATHStr",
+    "BinDirPath",
+    "HostBinPath",
+    "BinProviderOverrides",
+    "BinaryOverrides",
+    "bin_version",
+    "bin_name",
+    "bin_abspath",
+    "bin_abspaths",
+    "ALL_PROVIDERS",
+    "ALL_PROVIDER_NAMES"
+  ]
+}
